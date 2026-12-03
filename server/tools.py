@@ -149,44 +149,50 @@ def _resolve_program(program: str) -> str:
     return resolved
 
 
-def _classify(program: str, first_arg: str | None) -> str:
-    """按模式表分类 → 'auto' | 'confirm' | 'deny'。
-
-    表外子命令一律 deny（默认拒绝）。
-    python/node 的首参若为沙箱内脚本路径 → confirm（脚本执行必确认）。
-    """
+def _classify(program: str, rest: list[str]) -> str:
+    """按模式表分类 → 'auto' | 'confirm' | 'deny'（默认拒绝）。"""
     pat = config.CMD_PATTERNS.get(program)
     if pat is None:
         return "deny"
-    fa = (first_arg or "").lower()
+
+    if program in ("findstr", "where"):
+        if program == "findstr":
+            for a in rest:
+                la = a.lower()
+                if la.startswith(("/f:", "/g:", "@")):
+                    return "deny"
+        return "auto"
+
+    fa = (rest[0] if rest else "").lower()
+
+    def match(entries: tuple[str, ...]) -> bool:
+        for d in entries:
+            dl = d.lower()
+            if fa == dl:
+                return True
+            if dl.startswith("-") and fa.startswith(dl):
+                return True
+        return False
 
     if program in config.SCRIPT_RUNNERS:
-        # 版本/帮助类 → auto
-        if fa in tuple(x.lower() for x in pat["auto"]):
+        if match(pat["auto"]):
             return "auto"
-        # deny 形态优先
-        for d in pat["deny"]:
-            if fa == d.lower():
-                return "deny"
-        # 沙箱内脚本 → confirm；其余（含 - 开头）→ deny
-        if first_arg and not first_arg.startswith("-"):
+        if match(pat["deny"]):
+            return "deny"
+        if fa and not fa.startswith("-"):
             try:
-                security.validate_path(first_arg)
+                security.validate_path(rest[0])
                 return "confirm"
             except SecurityError:
                 return "deny"
         return "deny"
 
-    if fa in tuple(x.lower() for x in pat["auto"]):
+    if match(pat["auto"]):
         return "auto"
-    if fa in tuple(x.lower() for x in pat["confirm"]):
+    if match(pat["confirm"]):
         return "confirm"
-    for d in pat["deny"]:
-        if fa == d.lower():
-            return "deny"
-    # findstr/where：auto 模式无子命令概念
-    if program in ("findstr", "where"):
-        return "auto"
+    if match(pat["deny"]):
+        return "deny"
     return "deny"
 
 
@@ -217,23 +223,36 @@ def tool_run_cmd(args: dict, _confirmed: bool = False) -> str:
 
     argv = security.tokenize_cmd(cmd)   # 严格分词，违规引号 → 403
     program = argv[0].lower()
+    program_key = program[:-4] if program.endswith(".exe") else program
     rest = argv[1:]
 
     exe = _resolve_program(program)
-    verdict = _classify(program, rest[0] if rest else None)
+    verdict = _classify(program_key, rest)
 
     if verdict == "deny":
-        security.audit("cmd_denied", program=program, verdict=verdict, args=cmd)
+        security.audit("cmd_denied", program=program_key, verdict=verdict, args=cmd)
         raise SecurityError(
             "cmd_not_allowed",
-            f"command form not allowed for '{program}'",
+            f"command form not allowed for '{program_key}'",
             403,
         )
+
+    # findstr 的路径参数必须落在沙箱内（RFC §2.3）
+    if program_key == "findstr":
+        from pathlib import PureWindowsPath
+        for a in rest[1:]:
+            if PureWindowsPath(a).is_absolute():
+                security.validate_path(a)   # 越界即抛 path_outside_sandbox
+
     if verdict == "confirm" and not _confirmed:
-        security.audit("cmd_need_confirm", program=program, args=cmd)
+        security.audit("cmd_need_confirm", program=program_key, args=cmd)
         raise NeedsConfirm(cmd)
 
-    cwd = str(config.SANDBOX_ROOTS[0]) if config.SANDBOX_ROOTS else os.getcwd()
+    cwd = os.getcwd()
+    for r in config.SANDBOX_ROOTS:
+        if Path(r).is_dir():
+            cwd = str(r)
+            break
     security.audit("cmd_exec", program=program, verdict=verdict, confirmed=_confirmed, args=cmd)
     timeout = config.CMD_TIMEOUT_SECONDS
     try:

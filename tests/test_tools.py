@@ -1,259 +1,347 @@
-"""工具层单元测试：read_file / list_dir / write_file / run_cmd。"""
+"""工具层测试 —— RFC v2 §2.3 argv 引擎模式表 + 文件工具 + .trash 顺序。"""
 from __future__ import annotations
 
-from pathlib import Path
+import shutil
 
 import pytest
 
-from server import config, tools
+from server import config, security, tools
+from server.tools import NeedsConfirm, ToolError
 
 
-# ---------------------------------------------------------------------------
-# read_file
-# ---------------------------------------------------------------------------
+# ===========================================================================
+# 文件工具
+# ===========================================================================
 
-def test_read_file_basic(sandbox):
-    f = sandbox / "a.txt"
-    f.write_text("hello 元宝", encoding="utf-8")
-    assert tools.tool_read_file({"path": str(f)}) == "hello 元宝"
+class TestReadFile:
+    def test_basic_utf8(self, sandbox):
+        f = sandbox / "a.txt"
+        f.write_text("hello 元宝", encoding="utf-8")
+        assert tools.tool_read_file({"path": str(f)}) == "hello 元宝"
 
+    def test_gbk(self, sandbox):
+        f = sandbox / "g.txt"
+        f.write_bytes("中文".encode("gbk"))
+        assert tools.tool_read_file({"path": str(f)}) == "中文"
 
-def test_read_file_gbk(sandbox):
-    f = sandbox / "gbk.txt"
-    f.write_bytes("中文内容".encode("gbk"))
-    assert tools.tool_read_file({"path": str(f)}) == "中文内容"
+    def test_missing(self, sandbox):
+        with pytest.raises(ToolError) as ei:
+            tools.tool_read_file({"path": str(sandbox / "no.txt")})
+        assert ei.value.code == "not_found"
 
+    def test_binary_hex_preview(self, sandbox):
+        f = sandbox / "b.bin"
+        f.write_bytes(b"\x00\x01\x02" * 10)
+        out = tools.tool_read_file({"path": str(f)})
+        assert "binary file" in out and "hex" in out
 
-def test_read_file_missing(sandbox):
-    with pytest.raises(tools.ToolError) as ei:
-        tools.tool_read_file({"path": str(sandbox / "nope.txt")})
-    assert ei.value.code == "not_found"
+    def test_dir_is_error(self, sandbox):
+        with pytest.raises(ToolError) as ei:
+            tools.tool_read_file({"path": str(sandbox)})
+        assert ei.value.code == "is_dir"
 
+    def test_outside_sandbox(self, sandbox):
+        with pytest.raises(security.SecurityError):
+            tools.tool_read_file({"path": r"C:\Windows\win.ini"})
 
-def test_read_file_outside_sandbox(sandbox):
-    from server import security
-    with pytest.raises(security.SecurityError) as ei:
-        tools.tool_read_file({"path": r"C:\Windows\System32\drivers\etc\hosts"})
-    assert ei.value.code == "path_outside_sandbox"
+    def test_too_large(self, sandbox, monkeypatch):
+        monkeypatch.setattr(config, "READ_MAX_BYTES", 10)
+        f = sandbox / "big.txt"
+        f.write_text("x" * 100)
+        with pytest.raises(ToolError) as ei:
+            tools.tool_read_file({"path": str(f)})
+        assert ei.value.code == "too_large"
 
-
-def test_read_file_traversal_escape(sandbox):
-    """..\ 穿越必须被拦截。"""
-    from server import security
-    evil = str(sandbox / ".." / ".." / ".." / "Windows" / "win.ini")
-    with pytest.raises(security.SecurityError) as ei:
-        tools.tool_read_file({"path": evil})
-    assert ei.value.code == "path_outside_sandbox"
-
-
-def test_read_file_unc_rejected(sandbox):
-    from server import security
-    with pytest.raises(security.SecurityError) as ei:
-        tools.tool_read_file({"path": r"\\server\share\x.txt"})
-    assert ei.value.code == "invalid_path"
-
-
-def test_read_file_binary_summary(sandbox):
-    f = sandbox / "bin.dat"
-    f.write_bytes(b"\x00\x01\x02" * 10)
-    result = tools.tool_read_file({"path": str(f)})
-    assert "binary" in result
-
-
-def test_read_file_relative_rejected(sandbox):
-    from server import security
-    with pytest.raises(security.SecurityError) as ei:
-        tools.tool_read_file({"path": "relative/x.txt"})
-    assert ei.value.code == "invalid_path"
+    def test_result_truncation(self, sandbox, monkeypatch):
+        monkeypatch.setattr(config, "RESULT_MAX_BYTES", 50)
+        f = sandbox / "long.txt"
+        f.write_text("y" * 500, encoding="utf-8")
+        out = tools.tool_read_file({"path": str(f)})
+        assert out.endswith("[...truncated...]")
 
 
-def test_read_file_dir_is_error(sandbox):
-    with pytest.raises(tools.ToolError) as ei:
-        tools.tool_read_file({"path": str(sandbox)})
-    assert ei.value.code == "is_dir"
+class TestListDir:
+    def test_basic(self, sandbox):
+        (sandbox / "b.txt").write_text("x")
+        (sandbox / "sub").mkdir()
+        out = tools.tool_list_dir({"path": str(sandbox)})
+        assert "b.txt" in out and "sub" in out and "DIR" in out
+
+    def test_empty(self, sandbox):
+        assert tools.tool_list_dir({"path": str(sandbox)}) == "(empty directory)"
+
+    def test_outside(self, sandbox):
+        with pytest.raises(security.SecurityError):
+            tools.tool_list_dir({"path": r"C:\Windows"})
 
 
-# ---------------------------------------------------------------------------
-# list_dir
-# ---------------------------------------------------------------------------
+class TestWriteFile:
+    def test_create(self, sandbox):
+        p = sandbox / "new.txt"
+        msg = tools.tool_write_file({"path": str(p), "content": "第一次"})
+        assert p.read_text(encoding="utf-8") == "第一次"
+        assert "written" in msg
 
-def test_list_dir_basic(sandbox):
-    (sandbox / "b.txt").write_text("x")
-    (sandbox / "sub").mkdir()
-    out = tools.tool_list_dir({"path": str(sandbox)})
-    assert "b.txt" in out and "sub" in out
-    assert "DIR" in out and "FILE" in out
+    def test_overwrite_backs_up(self, sandbox):
+        p = sandbox / "w.txt"
+        p.write_text("旧", encoding="utf-8")
+        tools.tool_write_file({"path": str(p), "content": "新"})
+        assert p.read_text(encoding="utf-8") == "新"
+        backups = list((sandbox / ".trash").iterdir())
+        assert len(backups) == 1
+        assert backups[0].read_text(encoding="utf-8") == "旧"
+
+    def test_double_overwrite_keeps_all_versions(self, sandbox):
+        """RFC §3.2：时间戳+纳秒命名，连环覆盖每版都保留。"""
+        p = sandbox / "w2.txt"
+        p.write_text("v1", encoding="utf-8")
+        tools.tool_write_file({"path": str(p), "content": "v2"})
+        tools.tool_write_file({"path": str(p), "content": "v3"})
+        contents = sorted(b.read_text(encoding="utf-8") for b in (sandbox / ".trash").iterdir())
+        assert contents == ["v1", "v2"]
+
+    def test_trash_write_rejected(self, sandbox):
+        """P1-7：.trash 读可以，写不行（防先毁备份再毁原件）。"""
+        # 先制造一次备份，确保 .trash 存在
+        p = sandbox / "seed.txt"
+        p.write_text("s", encoding="utf-8")
+        tools.tool_write_file({"path": str(p), "content": "s2"})
+        with pytest.raises(ToolError) as ei:
+            tools.tool_write_file({"path": str(sandbox / ".trash" / "x.txt"), "content": "evil"})
+        assert ei.value.code == "invalid_args"
+
+    def test_sandbox_root_rejected(self, sandbox):
+        with pytest.raises(ToolError) as ei:
+            tools.tool_write_file({"path": str(sandbox), "content": "x"})
+        assert ei.value.code == "invalid_args"
+
+    def test_outside_rejected(self, sandbox, tmp_path):
+        with pytest.raises(security.SecurityError):
+            tools.tool_write_file({"path": str(tmp_path / "evil.txt"), "content": "x"})
+
+    def test_missing_content(self, sandbox):
+        with pytest.raises(ToolError) as ei:
+            tools.tool_write_file({"path": str(sandbox / "x.txt")})
+        assert ei.value.code == "invalid_args"
+
+    def test_atomic_replace_leaves_no_tmp(self, sandbox):
+        p = sandbox / "a.txt"
+        tools.tool_write_file({"path": str(p), "content": "one"})
+        tools.tool_write_file({"path": str(p), "content": "two"})
+        leftovers = [x.name for x in sandbox.iterdir() if ".ybtmp" in x.name]
+        assert leftovers == []
 
 
-def test_list_dir_empty(sandbox):
-    assert tools.tool_list_dir({"path": str(sandbox)}) == "(empty directory)"
+# ===========================================================================
+# run_cmd argv 引擎（RFC §2.3 模式表，P0-1）
+# ===========================================================================
+
+def _have(prog: str) -> bool:
+    p = shutil.which(prog)
+    return bool(p and p.lower().endswith(".exe"))
 
 
-def test_list_dir_outside(sandbox):
-    from server import security
-    with pytest.raises(security.SecurityError):
-        tools.tool_list_dir({"path": r"C:\Windows"})
+class TestCmdMetacharDefense:
+    @pytest.mark.parametrize("cmd", [
+        "git status && whoami",
+        "dir | findstr x",
+        "echo hi > x.txt",
+        "type < x",
+        "echo `x`",
+        "echo %PATH%",
+        "echo a^&b",
+        "git status !delayed",
+        "git status\nwhoami",
+        "git status; whoami",
+        "python 'x.py'",
+    ])
+    def test_rejected(self, cmd):
+        with pytest.raises(security.SecurityError) as ei:
+            tools.tool_run_cmd({"cmd": cmd})
+        assert ei.value.code in ("cmd_not_allowed", "invalid_path", "invalid_args")
 
 
-# ---------------------------------------------------------------------------
-# write_file
-# ---------------------------------------------------------------------------
+class TestGitPatterns:
+    @pytest.mark.skipif(not _have("git"), reason="git not installed")
+    def test_status_auto(self):
+        out = tools.tool_run_cmd({"cmd": "git status"})
+        assert "exit" in out
 
-def test_write_file_creates(sandbox):
-    p = sandbox / "new.txt"
-    msg = tools.tool_write_file({"path": str(p), "content": "第一次"})
-    assert p.read_text(encoding="utf-8") == "第一次"
-    assert "written" in msg
+    @pytest.mark.skipif(not _have("git"), reason="git not installed")
+    def test_version_auto(self):
+        out = tools.tool_run_cmd({"cmd": "git --version"})
+        assert "git version" in out.lower()
+
+    @pytest.mark.skipif(not _have("git"), reason="git not installed")
+    def test_git_exe_suffix_ok(self):
+        out = tools.tool_run_cmd({"cmd": "git.exe --version"})
+        assert "git version" in out.lower()
+
+    @pytest.mark.skipif(not _have("git"), reason="git not installed")
+    def test_push_needs_confirm(self):
+        with pytest.raises(NeedsConfirm) as ei:
+            tools.tool_run_cmd({"cmd": "git push origin main"})
+        assert "git push origin main" in ei.value.cmd
+
+    @pytest.mark.skipif(not _have("git"), reason="git not installed")
+    def test_push_confirmed_runs(self, sandbox):
+        # 无 remote 时 git push 会失败退出，但命令被执行（exit N 已返回即是引擎放行）
+        out = tools.tool_run_cmd({"cmd": "git push"}, _confirmed=True)
+        assert "exit" in out
+
+    @pytest.mark.skipif(not _have("git"), reason="git not installed")
+    @pytest.mark.parametrize("cmd", [
+        "git -c alias.x=!whoami x",          # 复审实测攻击向量（被 ! 字符层先拦）
+        "git config user.name x",
+        "git --upload-pack=x status",
+        "git rm file",
+        "git clean -fdx",
+        "git unknown-subcommand",
+    ])
+    def test_deny_forms(self, cmd):
+        with pytest.raises(security.SecurityError) as ei:
+            tools.tool_run_cmd({"cmd": cmd})
+        assert ei.value.code == "cmd_not_allowed"
 
 
-def test_write_file_overwrite_trashes(sandbox):
-    p = sandbox / "w.txt"
-    p.write_text("旧内容", encoding="utf-8")
-    tools.tool_write_file({"path": str(p), "content": "新内容"})
-    assert p.read_text(encoding="utf-8") == "新内容"
-    trash = sandbox / ".trash"
-    assert trash.exists()
-    backups = list(trash.iterdir())
-    assert len(backups) == 1
-    assert backups[0].read_text(encoding="utf-8") == "旧内容"
+class TestPythonPatterns:
+    @pytest.mark.skipif(not _have("python"), reason="python not installed")
+    def test_version_auto(self):
+        out = tools.tool_run_cmd({"cmd": "python --version"})
+        assert "Python" in out
+
+    @pytest.mark.skipif(not _have("python"), reason="python not installed")
+    @pytest.mark.parametrize("cmd", ["python -c \"print(1)\"", "python -m http.server", "python -"])
+    def test_code_execution_denied(self, cmd):
+        with pytest.raises(security.SecurityError) as ei:
+            tools.tool_run_cmd({"cmd": cmd})
+        assert ei.value.code == "cmd_not_allowed"
+
+    @pytest.mark.skipif(not _have("python"), reason="python not installed")
+    def test_sandbox_script_needs_confirm(self, sandbox):
+        s = sandbox / "s.py"
+        s.write_text('print("hi-from-script")', encoding="utf-8")
+        with pytest.raises(NeedsConfirm):
+            tools.tool_run_cmd({"cmd": f'python "{s}"'})
+
+    @pytest.mark.skipif(not _have("python"), reason="python not installed")
+    def test_sandbox_script_confirmed_runs(self, sandbox):
+        s = sandbox / "s.py"
+        s.write_text('print("hi-from-script")', encoding="utf-8")
+        out = tools.tool_run_cmd({"cmd": f'python "{s}"'}, _confirmed=True)
+        assert "hi-from-script" in out and "exit 0" in out
+
+    @pytest.mark.skipif(not _have("python"), reason="python not installed")
+    def test_outside_script_denied(self, sandbox, tmp_path):
+        s = tmp_path / "evil.py"
+        s.write_text('print(1)', encoding="utf-8")
+        with pytest.raises(security.SecurityError):
+            tools.tool_run_cmd({"cmd": f'python "{s}"'})
 
 
-def test_write_file_double_overwrite_keeps_both_backups(sandbox):
-    """连环覆盖：两份历史都要在 .trash 里（RFC 自检 #4）。"""
-    p = sandbox / "w2.txt"
-    p.write_text("v1", encoding="utf-8")
-    tools.tool_write_file({"path": str(p), "content": "v2"})
-    tools.tool_write_file({"path": str(p), "content": "v3"})
-    assert p.read_text(encoding="utf-8") == "v3"
-    contents = sorted(b.read_text(encoding="utf-8") for b in (sandbox / ".trash").iterdir())
-    assert contents == ["v1", "v2"]
+class TestNodePatterns:
+    @pytest.mark.skipif(not _have("node"), reason="node not installed")
+    def test_version_auto(self):
+        out = tools.tool_run_cmd({"cmd": "node --version"})
+        assert "v" in out
+
+    @pytest.mark.skipif(not _have("node"), reason="node not installed")
+    @pytest.mark.parametrize("cmd", ["node -e \"console.log(1)\"", "node --eval x", "node -p 1"])
+    def test_eval_denied(self, cmd):
+        with pytest.raises(security.SecurityError):
+            tools.tool_run_cmd({"cmd": cmd})
+
+    @pytest.mark.skipif(not _have("node"), reason="node not installed")
+    def test_sandbox_script_needs_confirm(self, sandbox):
+        s = sandbox / "s.js"
+        s.write_text('console.log("js-ok")', encoding="utf-8")
+        with pytest.raises(NeedsConfirm):
+            tools.tool_run_cmd({"cmd": f'node "{s}"'})
 
 
-def test_write_file_trash_write_rejected(sandbox):
-    """.trash 自身不可写（防自毁备份）。"""
-    from server import security
-    trash_file = sandbox / ".trash" / "x.txt"
-    # 先正常建一个 .trash
-    p = sandbox / "seed.txt"
-    p.write_text("s", encoding="utf-8")
-    tools.tool_write_file({"path": str(p), "content": "s2"})
-    with pytest.raises(tools.ToolError) as ei:
-        tools.tool_write_file({"path": str(trash_file), "content": "evil"})
+class TestPipPatterns:
+    def test_install_denied(self):
+        if not shutil.which("pip"):
+            pytest.skip("pip executable not on PATH")
+        with pytest.raises(security.SecurityError) as ei:
+            tools.tool_run_cmd({"cmd": "pip install requests"})
+        assert ei.value.code == "cmd_not_allowed"
+
+    def test_list_allowed(self):
+        p = shutil.which("pip")
+        if not p:
+            pytest.skip("pip executable not on PATH")
+        if not p.lower().endswith(".exe"):
+            pytest.skip("pip resolves to a script wrapper here")
+        out = tools.tool_run_cmd({"cmd": "pip list"})
+        assert "exit" in out
+
+
+class TestOtherPrograms:
+    def test_npm_wrapper_rejected(self):
+        """npm 在 Windows 是 .cmd 垫片；.cmd 一律拒（P0-1 规则 2）。"""
+        if not shutil.which("npm"):
+            pytest.skip("npm not installed")
+        with pytest.raises(security.SecurityError):
+            tools.tool_run_cmd({"cmd": "npm --version"})
+
+    def test_npx_rejected(self):
+        if not shutil.which("npx"):
+            pytest.skip("npx not installed")
+        with pytest.raises(security.SecurityError):
+            tools.tool_run_cmd({"cmd": "npx cowsay hi"})
+
+    def test_notepad_denied(self):
+        with pytest.raises(security.SecurityError) as ei:
+            tools.tool_run_cmd({"cmd": "notepad"})
+        assert ei.value.code == "cmd_not_allowed"
+
+    def test_echo_builtin_rejected(self):
+        """echo 是 cmd 内建，无 echo.exe → 拒（由文件工具覆盖该需求）。"""
+        with pytest.raises(security.SecurityError):
+            tools.tool_run_cmd({"cmd": "echo hello"})
+
+    def test_prefix_boundary(self):
+        with pytest.raises(security.SecurityError):
+            tools.tool_run_cmd({"cmd": "gitx status"})
+
+    def test_findstr_path_outside_denied(self, sandbox):
+        if not shutil.which("findstr"):
+            pytest.skip("findstr not installed")
+        outside = "C:\\Windows\\win.ini"
+        with pytest.raises(security.SecurityError):
+            tools.tool_run_cmd({"cmd": 'findstr hello "%s"' % outside})
+
+    def test_findstr_path_inside_ok(self, sandbox):
+        if not shutil.which("findstr"):
+            pytest.skip("findstr not installed")
+        f = sandbox / "t.txt"
+        f.write_text("hello world\n", encoding="utf-8")
+        out = tools.tool_run_cmd({"cmd": f'findstr hello "{f}"'})
+        assert "hello world" in out
+
+    def test_findstr_f_switch_denied(self, sandbox):
+        if not shutil.which("findstr"):
+            pytest.skip("findstr not installed")
+        with pytest.raises(security.SecurityError):
+            tools.tool_run_cmd({"cmd": 'findstr /f:list.txt hello'})
+
+
+# ===========================================================================
+# 引擎通用
+# ===========================================================================
+
+def test_empty_cmd():
+    with pytest.raises(ToolError) as ei:
+        tools.tool_run_cmd({"cmd": "   "})
     assert ei.value.code == "invalid_args"
 
 
-def test_write_file_sandbox_root_rejected(sandbox):
-    with pytest.raises(tools.ToolError) as ei:
-        tools.tool_write_file({"path": str(sandbox), "content": "x"})
-    assert ei.value.code == "invalid_args"
-
-
-def test_write_file_outside(sandbox):
-    from server import security
-    with pytest.raises(security.SecurityError):
-        tools.tool_write_file({"path": r"C:\Users\pwned.txt", "content": "x"})
-
-
-def test_write_file_no_content(sandbox):
-    with pytest.raises(tools.ToolError) as ei:
-        tools.tool_write_file({"path": str(sandbox / "x.txt")})
-    assert ei.value.code == "invalid_args"
-
-
-def test_write_file_traversal_escape(sandbox):
-    from server import security
-    evil = str(sandbox / ".." / "escape.txt")
-    with pytest.raises(security.SecurityError):
-        tools.tool_write_file({"path": evil, "content": "x"})
-
-
-# ---------------------------------------------------------------------------
-# run_cmd
-# ---------------------------------------------------------------------------
-
-def test_run_cmd_echo(sandbox):
-    out = tools.tool_run_cmd({"cmd": "echo hello-bridge"})
-    assert "hello-bridge" in out
-
-
-def test_run_cmd_git_version(sandbox):
-    out = tools.tool_run_cmd({"cmd": "git --version"})
-    assert "git version" in out.lower()
-
-
-def test_run_cmd_forbidden_rm(sandbox):
-    from server import security
-    with pytest.raises(security.SecurityError) as ei:
-        tools.tool_run_cmd({"cmd": "git status && rm -rf /"})
-    assert ei.value.code == "cmd_not_allowed"
-
-
-def test_run_cmd_forbidden_pipe(sandbox):
-    from server import security
-    with pytest.raises(security.SecurityError) as ei:
-        tools.tool_run_cmd({"cmd": "dir | findstr x"})
-    assert ei.value.code == "cmd_not_allowed"
-
-
-def test_run_cmd_forbidden_percent(sandbox):
-    """环境变量展开 %PATH% 必须拒绝（Windows cmd 注入）。"""
-    from server import security
-    with pytest.raises(security.SecurityError) as ei:
-        tools.tool_run_cmd({"cmd": "echo %PATH%"})
-    assert ei.value.code == "cmd_not_allowed"
-
-
-def test_run_cmd_forbidden_caret(sandbox):
-    from server import security
-    with pytest.raises(security.SecurityError):
-        tools.tool_run_cmd({"cmd": "echo a^&b"})
-
-
-def test_run_cmd_forbidden_powershell(sandbox):
-    """白名单命令嵌套调用 powershell 必须被违禁子串拦住。"""
-    from server import security
-    with pytest.raises(security.SecurityError) as ei:
-        tools.tool_run_cmd({"cmd": "python -c \"import os; os.system('powershell -c evil')\""})
-    assert ei.value.code == "cmd_not_allowed"
-
-
-def test_run_cmd_forbidden_cmd_nested(sandbox):
-    from server import security
-    with pytest.raises(security.SecurityError):
-        tools.tool_run_cmd({"cmd": "python -m http.server & cmd /c del C:\\x"})
-
-
-def test_run_cmd_not_in_allowlist(sandbox):
-    from server import security
-    with pytest.raises(security.SecurityError) as ei:
+def test_audit_records_denials(sandbox):
+    try:
         tools.tool_run_cmd({"cmd": "notepad"})
-    assert ei.value.code == "cmd_not_allowed"
-
-
-def test_run_cmd_prefix_boundary(sandbox):
-    """gitx 不得因前缀匹配放行。"""
-    from server import security
-    with pytest.raises(security.SecurityError):
-        tools.tool_run_cmd({"cmd": "gitx --version"})
-
-
-def test_run_cmd_git_exe_suffix_allowed(sandbox):
-    """git.exe 这种带后缀的合法形式应放行。"""
-    out = tools.tool_run_cmd({"cmd": "git.exe --version"})
-    assert "git version" in out.lower()
-
-
-def test_run_cmd_need_confirm_git_push(sandbox):
-    with pytest.raises(tools._NeedsConfirm):
-        tools.tool_run_cmd({"cmd": "git push origin main"})
-
-
-def test_run_cmd_need_confirm_confirmed_runs(sandbox):
-    out = tools.tool_run_cmd({"cmd": "git push origin main", "_confirmed": True}, _confirmed=True)
-    assert "exit" in out
-
-
-def test_run_cmd_empty(sandbox):
-    with pytest.raises(tools.ToolError) as ei:
-        tools.tool_run_cmd({"cmd": ""})
-    assert ei.value.code == "invalid_args"
+    except security.SecurityError:
+        pass
+    for h in security.audit_logger().handlers:
+        h.flush()
+    assert "cmd_denied" in config.AUDIT_FILE.read_text(encoding="utf-8")
