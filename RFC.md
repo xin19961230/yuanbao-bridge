@@ -3,6 +3,7 @@
 - **状态**: v2（已吸收对抗性复审全部 P0/P1；复审判定"修复 P0 后可实施"）
 - **日期**: 2026-12-03
 - **复审记录**: rfc-reviewer 独立对抗性复审，3×P0 + 9×P1 + 6×P2，全部处置见 §9
+- **v2.1 补记（2026-12-04，实现期自查）**: git 危险 flag 任意位置扫描、`.git` 目录保护、`where /r` 拒绝、git 破坏性操作拒绝、客户端仅解析助手消息、jsdom 行为测试 8 项（含循环计数重置 bug 修复）
 - **v2 变更摘要**: run_cmd 改 argv 结构白名单引擎（P0-1）；Origin 校验废除、改 Bridge Token + Host 校验（P0-2）；路径校验 recipe 写死 + 测试矩阵（P0-3）；P1 全部纳入；P2 采纳 6 项中 5 项（P2-6 文档硬字全部修复）
 
 ---
@@ -161,7 +162,7 @@
 
 **原三层防御作废原因**（reviewer 实测复现）：白名单程序（git/python/npm/pip）本身就是任意代码执行原语——`git -c alias.x="!whoami" x`、`python -c "…"`、`pip install <pkg>`（PEP 517）、`npx <pkg>`、bash `$(...)` 全部不触发字符串层任何规则，静默执行。字符串形状防御对"程序自身即执行入口"的攻击面无效。
 
-**新引擎，五条硬规则**：
+**新引擎，七条硬规则**：
 
 1. **shell=False**：`Popen([resolved_exe, *argv_rest])`，绝不经 cmd.exe/bash；不存在 shell 元字符解释
 2. **程序解析**：`shutil.which(program)` 实际解析，结果必须以 `.exe` 结尾——**.cmd/.bat/.com 批处理垫片一律拒绝**（顺带彻底移除 npm/npx/py；dir/type/echo/tree 为 cmd 内建无法 shell=False 执行，由 list_dir/read_file 工具覆盖）
@@ -178,6 +179,8 @@
 
 4. **严格分词器**：空白分词 + 双引号整 token 包裹；拒绝 `'`（Windows 下字面量，易 smuggle）、拒绝 `\"` 转义、拒绝引号后紧跟非空白字符、拒绝闭合引号前是反斜杠。**原始串层元字符黑名单保留为纵深防御**：`& | > < ` % ^ !` 及换行出现即拒（注意：`&` `'` 在 Windows 文件名合法，此为安全优先的可用性代价，路径含空格用双引号包裹即可）
 5. **执行环境**：cwd=沙箱根[0]；超时 120s；超时后**直接调用** `taskkill /PID <pid> /T /F`（服务端内部调用，不走白名单）清进程树（P2-3：防孙进程残留）；stdout+stderr 合并截断 10KB；报告退出码
+6. **git 危险 flag 任意位置扫描**（v2.1）：`-c`（精确）、`--upload-pack`、`--receive-pack`、`--exec-path`、`--output`、`--ext-diff`、`--textconv`、`--config-env`、`--git-dir`、`--work-tree`、`--namespace` 等出现在**任何参数位置**即拒——堵 `git diff/log/show --output=<沙箱外路径>` 与 `git fetch --upload-pack=<程序>` 两类绕过
+7. **破坏性 git 操作拒绝**（v2.1）：`git stash drop/clear`、`git branch -D` 一律拒（数据丢失）；`git branch -d`（安全删除）放行
 
 **确认弹窗内容**：完整原始命令（含全部 argv），**不截断**。
 
@@ -235,6 +238,7 @@
 4. 最终组件为 NTFS 保留名（CON PRN AUX NUL COM1-9 LPT1-9，大小写不敏感）
 5. 路径中出现第二个冒号（NTFS ADS `file.txt:stream`）
 6. 空串/非字符串
+7. **`.git` 组件**（v2.1）：路径任一组件为 `.git`（大小写不敏感）即拒——堵"write_file 写 `.git/hooks/pre-commit` → `git commit` 自动执行"的 write→run 绕过确认链；同时防 `.git/config` 凭据外带
 
 **规范化与判定**：
 
@@ -442,5 +446,11 @@ v1 复审已完成的攻击面（勿重复）：run_cmd 三层防御绕过（已
 | P2-4 | base64 语义 | §2.3 前 64 字节 hex 摘要 ✅ |
 | P2-5 | 403 不回显沙箱根 | §2.2 ✅ |
 | P2-6 | 文档硬字/编号错乱 | 全文重写修复 ✅ |
+| H1 | git 危险 flag（任意参数位置） | §2.3 规则 6：`GIT_DENY_ARG_PREFIXES` 全参扫描 ✅（v2.1 自查） |
+| H2 | `.git/hooks` 植入 → `git commit` 自动执行（绕确认） | §3.2 预检 7：`.git` 组件拒绝（读写皆禁） ✅（v2.1 自查） |
+| H3 | `where /r` 递归枚举沙箱外目录 | §2.3 where 分支拒绝 `/r` 前缀 ✅（v2.1 自查） |
+| H4 | `git stash drop/clear`、`branch -D` 数据丢失 | §2.3 规则 7 拒绝 ✅（v2.1 自查） |
+| H5 | 用户粘贴含 `[[TOOL]]` 的文本被当调用执行 | 客户端仅解析助手侧：哨兵过滤 + user 气泡启发式 ✅（v2.1 自查） |
+| H6 | 脚本自身点击发送触发"手动重置"，循环计数永不清零不增长 | `autoSending` 标记区分自动/手动 ✅（jsdom 测试发现并修复） |
 
 *END OF RFC v2*
