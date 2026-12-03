@@ -245,6 +245,17 @@ def tool_run_cmd(args: dict, _confirmed: bool = False) -> str:
             if la.startswith(config.GIT_DENY_ARG_PREFIXES):
                 security.audit("cmd_denied", program=program_key, verdict="flag", args=cmd)
                 raise SecurityError("cmd_not_allowed", "dangerous git flag not allowed", 403)
+        # 破坏性操作：stash drop/clear、branch -D（数据丢失）
+        if rest and rest[0].lower() == "stash":
+            for a in rest[1:]:
+                if a.lower() in config.GIT_DESTRUCTIVE_STASH:
+                    security.audit("cmd_denied", program=program_key, verdict="destructive", args=cmd)
+                    raise SecurityError("cmd_not_allowed", "destructive git operation not allowed", 403)
+        if rest and rest[0].lower() == "branch":
+            for a in rest[1:]:
+                if a in config.GIT_BRANCH_FORCE_DELETE:
+                    security.audit("cmd_denied", program=program_key, verdict="destructive", args=cmd)
+                    raise SecurityError("cmd_not_allowed", "force branch delete not allowed", 403)
 
     if verdict == "deny":
         security.audit("cmd_denied", program=program_key, verdict=verdict, args=cmd)

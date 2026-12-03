@@ -104,6 +104,10 @@ GIT_DENY_ARG_PREFIXES = (
 # where 的递归开关 /r 可枚举沙箱外目录 → 拒（RFC §3.2 读边界）
 WHERE_DENY_ARG_PREFIXES = ("/r",)
 
+# git 破坏性操作（数据丢失）→ 拒
+GIT_DESTRUCTIVE_STASH = ("drop", "clear")     # git stash drop/clear
+GIT_BRANCH_FORCE_DELETE = ("-D",)             # git branch -D
+
 # ---------------------------------------------------------------------------
 # ReAct 循环熔断（服务端侧，独立于脚本侧计数）
 # ---------------------------------------------------------------------------

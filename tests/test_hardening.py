@@ -51,6 +51,24 @@ class TestWhereRecursion:
         assert "exit" in out
 
 
+class TestGitDestructive:
+    @pytest.mark.skipif(not _have("git"), reason="git not installed")
+    @pytest.mark.parametrize("cmd", [
+        "git stash drop",
+        "git stash clear",
+        "git branch -D feature",
+    ])
+    def test_destructive_denied(self, cmd):
+        with pytest.raises(security.SecurityError) as ei:
+            tools.tool_run_cmd({"cmd": cmd})
+        assert ei.value.code == "cmd_not_allowed"
+
+    @pytest.mark.skipif(not _have("git"), reason="git not installed")
+    def test_soft_branch_delete_allowed(self):
+        out = tools.tool_run_cmd({"cmd": "git branch -d tmp"})
+        assert "exit" in out   # 无仓库 → 非零退出，但引擎放行
+
+
 class TestGitDirProtection:
     def test_write_into_git_hooks_rejected(self, sandbox):
         """write→run 绕过确认的堵口：.git/hooks 不可写。"""
