@@ -1,30 +1,29 @@
-"""安全层：路径沙箱校验、命令防御、confirm token、Origin 校验。
+"""安全层（RFC v2 §2.2/§3.2/§3.3）：
 
-三层防御（RFC §3.5）：
-  1) 前缀白名单 —— 第一个 token 必须命中
-  2) 元字符黑名单 —— 出现 & | > < ` % ^ 换行 等即拒绝（防拼接/变量展开/转义）
-  3) 违禁子串黑名单 —— 出现 rm/del/powershell/cmd/... 即硬拒绝
-
-路径沙箱（RFC §3.2）：
-  resolve 之后的绝对路径必须位于某个沙箱根之下。
-  依赖 pathlib.resolve 处理 ..\ 穿越、符号链接、大小写与 8.3 短名
-  （Windows 上 resolve 会展开符号链接与盘符映射）。
+- 路径沙箱 recipe（预检 → realpath → commonpath，写死，不得自由发挥）
+- Bridge Token / Host 校验（替代已废除的 Origin 校验）
+- confirm token（内存、一次性、args_hash 绑定）
+- 熔断
+- 审计日志（沙箱外滚动文件，允许与拒绝都记）
 """
 from __future__ import annotations
 
+import hashlib
+import json
+import logging
+import os
+import re
 import secrets
 import time
 import uuid
+from logging.handlers import RotatingFileHandler
 from pathlib import Path, PureWindowsPath
 
 from . import config
 
-_EXEC_COUNTS: dict[str, list[float]] = {}   # 简易熔断计数
-_CONFIRM_TOKENS: dict[str, tuple[float, str]] = {}  # token -> (expire_ts, args_hash)
-
 
 class SecurityError(Exception):
-    """安全拒绝。message 面向模型可读，不泄漏本机路径结构。"""
+    """安全拒绝。message 面向模型可读，绝不回显沙箱根（P2-5）。"""
 
     def __init__(self, code: str, message: str, status: int = 403):
         super().__init__(message)
@@ -33,121 +32,117 @@ class SecurityError(Exception):
         self.status = status
 
 
-# ---------------------------------------------------------------------------
-# 路径沙箱
-# ---------------------------------------------------------------------------
+# ===========================================================================
+# 路径沙箱（RFC §3.2 recipe —— 逐条实现，勿改语义）
+# ===========================================================================
 
-def validate_path(raw_path: str) -> Path:
-    """校验并规范化路径，返回 resolve 后的 Path。
+_TRAILING_DOTSPACE_RE = re.compile(r"[. ]$")
 
-    Raises SecurityError: path_outside_sandbox / invalid_path
-    """
-    if not raw_path or not isinstance(raw_path, str):
+
+def _preflight(raw: str) -> None:
+    """原始字符串预检：命中任一形态 → 403 invalid_path。"""
+    if not raw or not isinstance(raw, str):
         raise SecurityError("invalid_path", "path must be a non-empty string", 400)
+    # 1. 设备命名空间 / UNC
+    if raw.startswith("\\\\?\\") or raw.startswith("\\\\.\\") or raw.startswith("\\\\") or raw.startswith("//"):
+        raise SecurityError("invalid_path", "path form not allowed", 403)
+    # 2. 必须严格绝对路径（拒绝 drive-relative "D:xxx" 与纯相对）
+    if not PureWindowsPath(raw).is_absolute():
+        raise SecurityError("invalid_path", "absolute path required", 400)
+    # 3. ADS：第二个冒号
+    if raw.count(":") > 1:
+        raise SecurityError("invalid_path", "path form not allowed", 403)
+    # 4. 任一组件尾点/尾空格（Win32 剥离 → 静默操作非预期文件）
+    for part in re.split(r"[\\/]+", raw):
+        if part and _TRAILING_DOTSPACE_RE.search(part):
+            raise SecurityError("invalid_path", "path form not allowed", 403)
+    # 5. 最终组件 NTFS 保留名
+    final = re.split(r"[\\/]+", raw.rstrip("\\/"))[-1]
+    stem = final.split(".")[0].upper()
+    if stem in config.NTFS_RESERVED:
+        raise SecurityError("invalid_path", "path form not allowed", 403)
 
-    # 拒绝 UNC（\\\\server\\share）与设备命名空间（\\\\.\\, \\\\?\\）
-    if raw_path.startswith("\\\\") or raw_path.startswith("//"):
-        raise SecurityError("invalid_path", "UNC/device paths are not allowed", 403)
 
-    try:
-        p = PureWindowsPath(raw_path)
-        if p.drive in ("", None) and not p.is_absolute():
-            # 相对路径 → 拒绝（要求绝对路径，避免 cwd 依赖）
-            raise SecurityError("invalid_path", "absolute path required", 400)
-        resolved = Path(raw_path).resolve(strict=False)
-    except (OSError, ValueError, RuntimeError) as e:
-        raise SecurityError("invalid_path", f"unresolvable path: {type(e).__name__}", 400)
-
+def _within_roots(resolved: str) -> bool:
     for root in config.SANDBOX_ROOTS:
         try:
-            if root == resolved or root in resolved.parents:
-                return resolved
-        except OSError:
+            if os.path.commonpath([str(root), resolved]) == str(root):
+                return True
+        except ValueError:
             continue
-    raise SecurityError(
-        "path_outside_sandbox",
-        "path is outside the allowed sandbox roots",
-        403,
-    )
+    return False
 
 
-def is_sandbox_root(path: Path) -> bool:
-    return path in config.SANDBOX_ROOTS
+def validate_path(raw_path: str) -> Path:
+    """RFC §3.2 recipe。返回 realpath 结果；后续 open 一律用它。"""
+    _preflight(raw_path)
+    try:
+        resolved = os.path.realpath(raw_path)
+    except (OSError, ValueError, RuntimeError) as e:
+        raise SecurityError("invalid_path", f"unresolvable path ({type(e).__name__})", 403)
+    if not _within_roots(resolved):
+        raise SecurityError("path_outside_sandbox", "path is outside the allowed sandbox", 403)
+    return Path(resolved)
 
 
-# ---------------------------------------------------------------------------
-# run_cmd 防御
-# ---------------------------------------------------------------------------
-
-def validate_cmd(cmd: str) -> None:
-    """三层防御校验命令。违禁 → SecurityError(cmd_not_allowed)。
-
-    注意：need_confirm 档不做校验拦截，由调用方在确认后重放执行。
-    """
-    if not cmd or not isinstance(cmd, str):
-        raise SecurityError("invalid_args", "cmd must be a non-empty string", 400)
-    stripped = cmd.strip()
-
-    # 第 3 层：违禁子串（在白名单判断之前先查，防 "python -c ... powershell" 类嵌套）
-    low = stripped.lower()
-    for bad in config.CMD_FORBIDDEN_SUBSTRINGS:
-        if bad in low:
-            raise SecurityError(
-                "cmd_not_allowed",
-                f"command rejected: contains forbidden token '{bad.strip()}'",
-                403,
-            )
-
-    # 第 1 层：首 token 前缀白名单
-    first = stripped.split()[0].lower()
-    if not first.startswith(tuple(s.lower() for s in config.CMD_ALLOW_PREFIXES)):
-        raise SecurityError(
-            "cmd_not_allowed",
-            f"command '{first}' is not in the allow-list",
-            403,
-        )
-    # 前缀匹配必须落在 token 边界：git.exe 允许、gitx 拒绝
-    matched = False
-    for prefix in config.CMD_ALLOW_PREFIXES:
-        p = prefix.lower()
-        if first == p or first.startswith(p + "."):
-            matched = True
-            break
-    if not matched:
-        raise SecurityError("cmd_not_allowed", "command is not in the allow-list (boundary)", 403)
-
-    # 第 2 层：元字符黑名单（% ^ 也拒，防环境变量展开与转义拼接）
-    for ch in config.CMD_FORBIDDEN_CHARS:
-        if ch in stripped:
-            raise SecurityError(
-                "cmd_not_allowed",
-                f"command rejected: metacharacter '{ch}' not allowed",
-                403,
-            )
-
-    # need_confirm 档位：不在此抛错，由上层判断
-    low2 = stripped.lower()
-    for tag in config.CMD_NEED_CONFIRM_SUBSTRINGS:
-        if tag in low2:
-            # 走确认流程不算拒绝；由 app 层处理
-            return "NEED_CONFIRM"  # type: ignore[return-value]
-
-    return None
+def validate_path_for_create(raw_path: str) -> Path:
+    """write_file 目标可能尚不存在：对已存在前缀 realpath，父目录必须落在沙箱内。"""
+    p = validate_path(raw_path)          # 先走完整 recipe（含对父链的 realpath）
+    if not p.exists():
+        parent = Path(os.path.realpath(p.parent))
+        if not _within_roots(str(parent)):
+            raise SecurityError("path_outside_sandbox", "path is outside the allowed sandbox", 403)
+    return p
 
 
-def cmd_needs_confirm(cmd: str) -> bool:
-    low = cmd.strip().lower()
-    return any(tag in low for tag in config.CMD_NEED_CONFIRM_SUBSTRINGS)
+def is_trash_path(resolved: Path) -> bool:
+    for root in config.SANDBOX_ROOTS:
+        trash = root / config.TRASH_DIR_NAME
+        if resolved == trash or trash in resolved.parents:
+            return True
+    return False
 
 
-# ---------------------------------------------------------------------------
-# confirm token
-# ---------------------------------------------------------------------------
+def is_sandbox_root(resolved: Path) -> bool:
+    return resolved in config.SANDBOX_ROOTS
+
+
+# ===========================================================================
+# Bridge Token + Host 校验（RFC §2.2，P0-2）
+# ===========================================================================
+
+def ensure_token() -> str:
+    """首启生成 / 复用既有 token。存沙箱外 STATE_DIR。"""
+    config.STATE_DIR.mkdir(parents=True, exist_ok=True)
+    if config.TOKEN_FILE.exists():
+        tok = config.TOKEN_FILE.read_text(encoding="utf-8").strip()
+        if len(tok) >= 32:
+            return tok
+    tok = secrets.token_urlsafe(32)
+    config.TOKEN_FILE.write_text(tok, encoding="utf-8")
+    return tok
+
+
+def check_token(provided: str | None, expected: str) -> None:
+    if not provided or not secrets.compare_digest(provided, expected):
+        raise SecurityError("token_invalid", "bridge token missing or invalid", 403)
+
+
+def check_host(host: str | None) -> None:
+    if host not in config.ALLOWED_HOSTS:
+        raise SecurityError("bad_host", "host header not allowed", 403)
+
+
+# ===========================================================================
+# confirm token（RFC §3.3）
+# ===========================================================================
+
+_CONFIRM_TOKENS: dict[str, tuple[float, str]] = {}
+
 
 def make_confirm_token(args_hash: str) -> str:
     token = uuid.uuid4().hex + secrets.token_hex(8)
     now = time.time()
-    # 清理过期 token
     for k in [k for k, (exp, _) in _CONFIRM_TOKENS.items() if exp < now]:
         _CONFIRM_TOKENS.pop(k, None)
     _CONFIRM_TOKENS[token] = (now + config.CONFIRM_TOKEN_TTL_SECONDS, args_hash)
@@ -155,7 +150,6 @@ def make_confirm_token(args_hash: str) -> str:
 
 
 def consume_confirm_token(token: str, args_hash: str) -> bool:
-    """一次性消费。绑定 args_hash 防跨请求重放。"""
     item = _CONFIRM_TOKENS.pop(token, None)
     if item is None:
         return False
@@ -166,18 +160,18 @@ def consume_confirm_token(token: str, args_hash: str) -> bool:
 
 
 def hash_args(tool: str, args: dict) -> str:
-    import hashlib
-    import json
     payload = json.dumps({"t": tool, "a": args}, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-# ---------------------------------------------------------------------------
-# 熔断（循环深度）
-# ---------------------------------------------------------------------------
+# ===========================================================================
+# 熔断（RFC §2.2）
+# ===========================================================================
+
+_EXEC_COUNTS: dict[str, list[float]] = {}
+
 
 def check_loop_breaker(session_id: str) -> None:
-    """同一 session 在窗口内 exec 次数超限 → 熔断。"""
     now = time.time()
     window = config.LOOP_WINDOW_SECONDS
     max_depth = config.MAX_LOOP_DEPTH
@@ -193,17 +187,94 @@ def check_loop_breaker(session_id: str) -> None:
     _EXEC_COUNTS[session_id] = hist
 
 
-# ---------------------------------------------------------------------------
-# Origin 校验
-# ---------------------------------------------------------------------------
+def reset_loop_breaker(session_id: str) -> None:
+    _EXEC_COUNTS.pop(session_id, None)
 
-def validate_origin(origin: str | None, referer: str | None) -> None:
-    """GM_xmlhttpRequest 可能不带 Origin —— 缺头放行（本机回环信任），
-    带了就必须在白名单内。这是"宽松校验"，真实防线是回环绑定。"""
-    if origin:
-        if origin not in config.ALLOWED_ORIGINS:
-            raise SecurityError("bad_origin", "origin not allowed", 403)
-    if referer:
-        # 只校验前缀（页面路径变化不影响）
-        if not any(referer.startswith(o + "/") or referer == o for o in config.ALLOWED_ORIGINS):
-            raise SecurityError("bad_origin", "referer not allowed", 403)
+
+# ===========================================================================
+# 审计日志（RFC §3.5，P1-6）
+# ===========================================================================
+
+_audit_logger: logging.Logger | None = None
+
+
+def audit_logger() -> logging.Logger:
+    global _audit_logger
+    if _audit_logger is None:
+        config.STATE_DIR.mkdir(parents=True, exist_ok=True)
+        lg = logging.getLogger("yuanbao-bridge.audit")
+        lg.setLevel(logging.INFO)
+        lg.propagate = False
+        if not lg.handlers:
+            h = RotatingFileHandler(
+                config.AUDIT_FILE,
+                maxBytes=config.AUDIT_MAX_BYTES,
+                backupCount=config.AUDIT_BACKUP_COUNT,
+                encoding="utf-8",
+            )
+            h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+            lg.addHandler(h)
+        _audit_logger = lg
+    return _audit_logger
+
+
+def audit(event: str, **fields) -> None:
+    """结构化审计行。fields 截断防膨胀。"""
+    parts = []
+    for k, v in fields.items():
+        s = str(v)
+        limit = 500 if k == "args" else 200
+        if len(s) > limit:
+            s = s[:limit] + "..."
+        parts.append(f"{k}={s}")
+    audit_logger().info("%s %s", event, " ".join(parts))
+
+
+# ===========================================================================
+# run_cmd 分词器（RFC §2.3 规则 4 —— 严格分词，无 shell）
+# ===========================================================================
+
+def tokenize_cmd(cmd: str) -> list[str]:
+    """空白分词 + 双引号包裹。违规引号形态 → SecurityError。
+
+    拒绝：单引号、转义引号 \\"、闭合引号后紧跟非空白、引号尾随反斜杠。
+    """
+    tokens: list[str] = []
+    i, n = 0, len(cmd)
+    while i < n:
+        ch = cmd[i]
+        if ch.isspace():
+            i += 1
+            continue
+        if ch == '"':
+            # 双引号包裹 token
+            j = i + 1
+            buf: list[str] = []
+            closed = False
+            while j < n:
+                c = cmd[j]
+                if c == '"':
+                    if j + 1 < n and not cmd[j + 1].isspace():
+                        raise SecurityError("cmd_not_allowed", "quote must end a token", 403)
+                    if buf and buf[-1].endswith("\\"):
+                        raise SecurityError("cmd_not_allowed", "escaped quote not supported", 403)
+                    closed = True
+                    j += 1
+                    break
+                buf.append(c)
+                j += 1
+            if not closed:
+                raise SecurityError("cmd_not_allowed", "unterminated quote", 403)
+            tokens.append("".join(buf))
+            i = j
+        elif ch == "'":
+            raise SecurityError("cmd_not_allowed", "single quotes not allowed", 403)
+        else:
+            j = i
+            while j < n and not cmd[j].isspace():
+                j += 1
+            tokens.append(cmd[i:j])
+            i = j
+    if not tokens:
+        raise SecurityError("invalid_args", "empty command", 400)
+    return tokens

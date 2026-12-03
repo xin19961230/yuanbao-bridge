@@ -1,6 +1,6 @@
-"""Yuanbao Bridge 本地服务 — 配置。
+"""Yuanbao Bridge 本地服务 — 配置（RFC v2）。
 
-所有可调参数集中在此。安全相关默认值宁紧勿松。
+安全默认值宁紧勿松。运行时可用环境变量覆盖沙箱根。
 """
 from __future__ import annotations
 
@@ -10,67 +10,102 @@ from pathlib import Path
 # ---------------------------------------------------------------------------
 # 服务
 # ---------------------------------------------------------------------------
-HOST = "127.0.0.1"          # 仅回环绑定，绝不 0.0.0.0
+HOST = "127.0.0.1"
 PORT = 8765
-PROTOCOL_VERSION = 1        # 脚本与服务端 major 版本需一致
+PROTOCOL_VERSION = 1
 
-# 允许的 Origin（Tampermonkey GM_xmlhttpRequest 可能不带 Origin，
-# 因此 Origin 校验只是"带了就必须对"，缺头不拒绝 —— 见 security.py 的说明）
-ALLOWED_ORIGINS = {
-    "https://yuanbao.tencent.com",
-    "http://127.0.0.1:8765",   # 本机自测
-    "http://localhost:8765",    # 本机自测
+# 允许的 Host 头（封 DNS rebinding）
+ALLOWED_HOSTS = {"127.0.0.1:8765", "localhost:8765", f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
+
+# Bridge Token 与审计日志的家：沙箱外固定目录
+STATE_DIR = Path(os.environ.get("YB_STATE_DIR", Path.home() / ".yuanbao-bridge"))
+TOKEN_FILE = STATE_DIR / "token"
+AUDIT_FILE = STATE_DIR / "audit.log"
+
+# ---------------------------------------------------------------------------
+# 文件沙箱（RFC §3.2）
+# ---------------------------------------------------------------------------
+_DEFAULT = Path(__file__).resolve().parent.parent / "sandbox"
+_raw_roots = os.environ.get("YB_SANDBOX_ROOTS", str(_DEFAULT))
+SANDBOX_ROOTS: list[Path] = [Path(r).resolve() for r in _raw_roots.split(";") if r.strip()]
+
+TRASH_DIR_NAME = ".trash"
+READ_MAX_BYTES = 1 * 1024 * 1024
+RESULT_MAX_BYTES = 32 * 1024
+BINARY_HEX_PREVIEW = 64          # 二进制文件前 64 字节 hex 摘要（P2-4）
+
+# NTFS 保留设备名（RFC §3.2 预检 4）
+NTFS_RESERVED = {
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
 }
 
 # ---------------------------------------------------------------------------
-# 文件沙箱
-# ---------------------------------------------------------------------------
-# 默认沙箱：项目内 ./sandbox（存在则使用）。可用环境变量 YB_SANDBOX_ROOT 覆盖。
-_DEFAULT = Path(__file__).resolve().parent.parent / "sandbox"
-SANDBOX_ROOTS: list[Path] = [
-    Path(os.environ.get("YB_SANDBOX_ROOT", _DEFAULT)).resolve()
-]
-
-TRASH_DIR_NAME = ".trash"           # 写覆盖前的备份目录（位于各沙箱根下）
-READ_MAX_BYTES = 1 * 1024 * 1024    # read_file 上限 1MB
-RESULT_MAX_BYTES = 32 * 1024        # 回传给模型的结果截断 32KB
-
-# ---------------------------------------------------------------------------
-# run_cmd 约束
+# run_cmd（RFC §2.3 argv 引擎）
 # ---------------------------------------------------------------------------
 CMD_TIMEOUT_SECONDS = 120
 CMD_OUTPUT_MAX_CHARS = 10_000
 
-# 前缀白名单：命令行第一个 token 必须以下列之一开头（大小写不敏感）
-CMD_ALLOW_PREFIXES = (
-    "git", "python", "py", "node", "npm", "npx", "pip",
-    "dir", "type", "findstr", "tree", "echo", "where",
-)
+# 原始串层纵深防御：出现即拒（主防线是 argv 模式表）
+CMD_FORBIDDEN_CHARS = ("&", "|", ">", "<", "`", "%", "^", "!", "\n", "\r", "'")
 
-# 拼接/元字符黑名单：参数中出现即拒绝（防 & | && || > < 反引号 换行 等）
-CMD_FORBIDDEN_CHARS = ("&", "|", ">", "<", "`", "\n", "\r", "%", "^")
+# 模式表（RFC §2.3）：program -> {"auto": [...], "confirm": [...], "deny": [...]}
+# auto: 子命令/首参模式在表内 → 直接执行
+# confirm: 在表内 → 需浏览器确认
+# deny: 一律硬拒（含确认也不行）；不在任何表中的子命令 → 硬拒
+CMD_PATTERNS: dict[str, dict[str, tuple[str, ...]]] = {
+    "git": {
+        "auto": ("status", "log", "diff", "show", "branch", "add", "commit",
+                 "stash", "fetch", "--version", "--help", "-v", "-h", "help"),
+        "confirm": ("push", "pull", "reset"),
+        "deny": ("-c", "config", "--upload-pack", "--receive-pack", "apply",
+                 "am", "archive", "bisect", "clone", "gc", "init", "merge",
+                 "mv", "rebase", "rm", "tag", "worktree", "remote"),
+    },
+    "python": {
+        "auto": ("--version", "-V", "-h", "--help"),
+        "confirm": (),   # 沙箱内脚本由 is_script_in_sandbox 动态判定
+        "deny": ("-c", "-m", "-i", "-", "-W", "-X"),
+    },
+    "node": {
+        "auto": ("--version", "-v", "-h"),
+        "confirm": (),
+        "deny": ("-e", "-p", "--eval", "-i", "-r", "--inspect"),
+    },
+    "pip": {
+        "auto": ("list", "show", "freeze", "--version", "-V", "--help"),
+        "confirm": (),
+        "deny": ("install", "uninstall", "download", "wheel", "-r", "--requirement"),
+    },
+    "findstr": {
+        "auto": (),      # 任意参数（路径校验另做）
+        "confirm": (),
+        "deny": ("/f:", "/g:", "@"),
+    },
+    "where": {
+        "auto": (),
+        "confirm": (),
+        "deny": (),
+    },
+}
 
-# 违禁子串黑名单：整条命令中出现即硬拒绝（无需确认，直接 403）
-CMD_FORBIDDEN_SUBSTRINGS = (
-    "rm ", "rm/", "del ", "rmdir", "rd /s", "format", "shutdown",
-    "taskkill", "reg ", "regedit", "diskpart", "cipher", "vssadmin",
-    "powershell", "pwsh", "cmd", "cmd.exe", "start ", "call ",
-    "bash", "sh ", "wsl", "certutil", "curl", "wget",
-)
-
-# 危险规则（需要浏览器侧 confirm 的）：MVP 收敛为"违禁即拒"，
-# 不提供 need_confirm 中间态之外的第二档。git push 等进 NEED_CONFIRM
-CMD_NEED_CONFIRM_SUBSTRINGS = (
-    "git push", "git reset --hard", "pip install",
-)
+# python/node 执行脚本：脚本绝对路径必须落在沙箱内（validate_path）
+SCRIPT_RUNNERS = ("python", "node")
 
 # ---------------------------------------------------------------------------
-# ReAct 循环
+# ReAct 循环熔断（服务端侧，独立于脚本侧计数）
 # ---------------------------------------------------------------------------
-MAX_LOOP_DEPTH = 8          # 服务端也计数：同一"会话"连续 exec 超过该值则熔断
-LOOP_WINDOW_SECONDS = 300   # 熔断计数窗口
+MAX_LOOP_DEPTH = 8
+LOOP_WINDOW_SECONDS = 300
 
 # ---------------------------------------------------------------------------
 # confirm token
 # ---------------------------------------------------------------------------
 CONFIRM_TOKEN_TTL_SECONDS = 60
+
+# ---------------------------------------------------------------------------
+# 审计日志
+# ---------------------------------------------------------------------------
+AUDIT_MAX_BYTES = 1 * 1024 * 1024
+AUDIT_BACKUP_COUNT = 3

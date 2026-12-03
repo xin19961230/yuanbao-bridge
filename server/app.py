@@ -1,11 +1,8 @@
-"""FastAPI 入口：POST /exec, GET /health。
+"""FastAPI 入口（RFC v2 §2.2）。
 
-错误处理约定（RFC §2.2）：
-  - 未知工具/参数错误 → 400 {"ok": false, "error": ...}
-  - 安全拒绝（越界/违禁命令）→ 403
-  - 熔断 → 429
-  - 工具执行失败（文件不存在等）→ 200 + {"ok": false, "error": ...}（业务态）
-  - 未捕获异常 → 500（必须打全栈日志，不吞）
+认证：X-Bridge-Token + Host 头校验（P0-2）。
+错误约定：工具业务失败 → 200+ok:false；安全拒绝 → 403；熔断 → 429；
+未知工具/坏参 → 400；未捕获异常 → 500 全栈日志。
 """
 from __future__ import annotations
 
@@ -17,13 +14,15 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from . import config, security
-from .tools import TOOLS, ToolError, _NeedsConfirm
+from .tools import TOOLS, NeedsConfirm, ToolError
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
 )
 log = logging.getLogger("yuanbao-bridge")
+
+_BRIDGE_TOKEN = security.ensure_token()
 
 app = FastAPI(title="Yuanbao Bridge Local Server", version=str(config.PROTOCOL_VERSION))
 
@@ -32,31 +31,56 @@ def _err(code: str, message: str, status: int) -> JSONResponse:
     return JSONResponse({"ok": False, "error": message, "code": code}, status_code=status)
 
 
+def _auth(request: Request, *, need_token: bool = True) -> JSONResponse | None:
+    """Host 校验（所有端点）+ Token 校验（/exec、/config）。"""
+    try:
+        security.check_host(request.headers.get("host"))
+    except security.SecurityError:
+        security.audit("reject_bad_host", host=request.headers.get("host"),
+                       client=request.client.host if request.client else "?")
+        return _err("bad_host", "host header not allowed", 403)
+    if need_token:
+        try:
+            security.check_token(request.headers.get("x-bridge-token"), _BRIDGE_TOKEN)
+        except security.SecurityError:
+            security.audit("reject_bad_token",
+                           client=f"{request.client.host}:{request.client.port}" if request.client else "?",
+                           path=request.url.path)
+            return _err("token_invalid", "bridge token missing or invalid", 403)
+    return None
+
+
 @app.get("/health")
 async def health() -> dict:
-    return {
+    # 免 Token（无敏感信息），Host 校验在中间件统一做
+    return {"ok": True, "protocol_version": config.PROTOCOL_VERSION}
+
+
+@app.get("/config")
+async def get_config(request: Request) -> JSONResponse:
+    denied = _auth(request)
+    if denied:
+        return denied
+    return JSONResponse({
         "ok": True,
         "protocol_version": config.PROTOCOL_VERSION,
         "sandbox_roots": [str(r) for r in config.SANDBOX_ROOTS],
-        "server_time": time.strftime("%Y-%m-%d %H:%M:%S"),
-    }
+        "max_loop_depth": config.MAX_LOOP_DEPTH,
+        "result_max_bytes": config.RESULT_MAX_BYTES,
+        "cmd_timeout_ms": config.CMD_TIMEOUT_SECONDS * 1000,
+    })
 
 
 @app.post("/exec")
 async def exec_tool(request: Request) -> JSONResponse:
-    # ---- Origin / Referer 校验 ----
-    origin = request.headers.get("origin")
-    referer = request.headers.get("referer")
-    try:
-        security.validate_origin(origin, referer)
-    except security.SecurityError as e:
-        log.warning("origin rejected: %s", origin)
-        return _err(e.code, e.message, e.status)
+    denied = _auth(request)
+    if denied:
+        return denied
 
-    # ---- 解析 body ----
     try:
         body = await request.json()
     except json.JSONDecodeError:
+        security.audit("reject_bad_json", client=request.client.host if request.client else "?")
         return _err("invalid_json", "request body is not valid JSON", 400)
     if not isinstance(body, dict):
         return _err("invalid_args", "request body must be a JSON object", 400)
@@ -64,7 +88,7 @@ async def exec_tool(request: Request) -> JSONResponse:
     tool = body.get("tool")
     args = body.get("args", {})
     confirm_token = body.get("confirm_token")
-    session_id = body.get("session_id", "default")
+    session_id = str(body.get("session_id", "default"))
 
     if tool not in TOOLS:
         return _err(
@@ -75,20 +99,19 @@ async def exec_tool(request: Request) -> JSONResponse:
     if not isinstance(args, dict):
         return _err("invalid_args", "args must be a JSON object", 400)
 
-    # ---- 熔断 ----
     try:
         security.check_loop_breaker(session_id)
     except security.SecurityError as e:
-        log.warning("loop breaker tripped for session %s", session_id)
+        security.audit("loop_breaker", session=session_id)
         return _err(e.code, e.message, e.status)
 
     args_hash = security.hash_args(tool, args)
 
-    # ---- 执行 ----
     fn = TOOLS[tool]["fn"]
     confirmed = False
     if confirm_token:
         if not security.consume_confirm_token(confirm_token, args_hash):
+            security.audit("reject_bad_confirm_token", session=session_id, tool=tool)
             return _err("bad_confirm_token", "confirm token invalid or expired", 403)
         confirmed = True
 
@@ -98,56 +121,63 @@ async def exec_tool(request: Request) -> JSONResponse:
             result = fn(args, _confirmed=confirmed)
         else:
             result = fn(args)
-    except _NeedsConfirm as nc:
+    except NeedsConfirm as nc:
         token = security.make_confirm_token(args_hash)
-        log.info("need_confirm for cmd: %r", nc.cmd)
-        return JSONResponse(
-            {
-                "ok": False,
-                "need_confirm": True,
-                "confirm_question": f"元宝请求执行命令: {nc.cmd}\n确认执行？",
-                "confirm_token": token,
-            },
-            status_code=200,
-        )
+        security.audit("confirm_issued", tool=tool, args=nc.cmd)
+        return JSONResponse({
+            "ok": False,
+            "need_confirm": True,
+            "confirm_question": f"元宝请求执行命令（完整命令）:\n{nc.cmd}\n\n确认执行？",
+            "confirm_token": token,
+        }, status_code=200)
     except security.SecurityError as e:
-        log.warning("security reject: %s %s", e.code, e.message)
+        security.audit("security_reject", tool=tool, code=e.code, args=args)
         return _err(e.code, e.message, e.status)
     except ToolError as e:
-        # 工具业务失败 → 200 + ok:false（模型可读，可改道重试）
-        log.info("tool error: %s %s", e.code, e.message)
-        return JSONResponse(
-            {"ok": False, "error": f"[{e.code}] {e.message}", "need_confirm": False},
-            status_code=200,
-        )
+        security.audit("tool_error", tool=tool, code=e.code, args=args)
+        return JSONResponse({
+            "ok": False, "error": f"[{e.code}] {e.message}", "need_confirm": False,
+        }, status_code=200)
     except Exception:
-        # 未捕获异常 → 500 全栈日志（严禁吞）
         log.exception("unhandled exception executing %s", tool)
+        security.audit("internal_error", tool=tool)
         return _err("internal_error", "internal server error (see server logs)", 500)
 
     dt = time.monotonic() - t0
-    log.info(
-        "exec tool=%s args=%s ok dt=%.2fs result_len=%d",
-        tool, _short_args(args), dt, len(result) if isinstance(result, str) else 0,
-    )
-    return JSONResponse(
-        {"ok": True, "result": result, "need_confirm": False, "elapsed_ms": int(dt * 1000)}
-    )
+    security.audit("exec_ok", tool=tool, confirmed=confirmed,
+                   elapsed_ms=int(dt * 1000), result_len=len(result) if isinstance(result, str) else 0)
+    return JSONResponse({
+        "ok": True, "result": result, "need_confirm": False, "elapsed_ms": int(dt * 1000),
+    })
 
 
-def _short_args(args: dict) -> str:
-    s = json.dumps(args, ensure_ascii=False, default=str)
-    return s if len(s) <= 200 else s[:200] + "..."
+@app.post("/loop-reset")
+async def loop_reset(request: Request) -> JSONResponse:
+    """脚本侧"手动继续"按钮触发：重置该 session 的熔断计数。"""
+    denied = _auth(request)
+    if denied:
+        return denied
+    try:
+        body = await request.json()
+    except json.JSONDecodeError:
+        return _err("invalid_json", "request body is not valid JSON", 400)
+    sid = str(body.get("session_id", "default"))
+    security.reset_loop_breaker(sid)
+    security.audit("loop_reset", session=sid)
+    return JSONResponse({"ok": True})
 
 
 def main() -> None:
     import uvicorn
-    print("=" * 60)
-    print("Yuanbao Bridge 本地服务")
+    print("=" * 62)
+    print("Yuanbao Bridge 本地服务 (RFC v2)")
     print(f"  监听:   http://{config.HOST}:{config.PORT}")
     print(f"  沙箱:   {[str(r) for r in config.SANDBOX_ROOTS]}")
     print(f"  协议:   v{config.PROTOCOL_VERSION}")
-    print("=" * 60)
+    print(f"  Token:  已生成/复用于 {config.TOKEN_FILE}")
+    print(f"          值: {_BRIDGE_TOKEN}")
+    print("  请把上面的 Token 粘贴进油猴脚本首次运行的输入框。")
+    print("=" * 62)
     uvicorn.run(app, host=config.HOST, port=config.PORT, log_level="info")
 
 
