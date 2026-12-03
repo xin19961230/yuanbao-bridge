@@ -4,7 +4,7 @@
 // ==UserScript==
 // @name         Yuanbao Bridge — 元宝网页版本地工具桥
 // @namespace    https://github.com/local/yuanbao-bridge
-// @version      0.2.0
+// @version      0.2.3
 // @description  让元宝网页版通过 [[TOOL]] 标记调用本地受控工具（文件读写/命令执行）。需配合本地服务运行。
 // @match        https://yuanbao.tencent.com/*
 // @grant        GM_xmlhttpRequest
