@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.2.3 — 2026-12-04
+
+### 终验（独立复现）
+- 原 4×P0 全部实测闭环（git 缩写、8.3 短名、findstr 相对穿越、--no-index/父仓库）
+- 终验发现新 P0：`findstr /s` 隐式递归跟随 junction 读沙箱外（含 Token）→ 已修复（拒绝 `/s` + 开关判定收紧）
+- P2：关闭 `/docs` 等无鉴权端点、chunked body 上限、health 拒绝审计、git `-F/--file`、pip `--path/--target`
+- 客户端：执行签名 30s 去重（防虚拟列表重渲染重复执行）
+- 测试：pytest 202 项；node 26 项
+
 ## v0.2.2 — 2026-12-04
 
 ### 安全（实现层审计 P0/P1 清零）

@@ -5,6 +5,7 @@
 - **复审记录**: rfc-reviewer 独立对抗性复审，3×P0 + 9×P1 + 6×P2，全部处置见 §9
 - **v2.1 补记（2026-12-04，实现期自查）**: git 危险 flag 任意位置扫描、`.git` 目录保护、`where /r` 拒绝、git 破坏性操作拒绝、客户端仅解析助手消息、jsdom 行为测试 8 项（含循环计数重置 bug 修复）
 - **v2.2 补记（2026-12-04，实现层对抗审计后）**: 修复 4×P0（git 长选项缩写、8.3 短名绕过 .git 保护、findstr 相对路径穿越、--no-index 读沙箱外）+ 5×P1；`fetch/add/commit/stash` 降确认档；`GIT_CEILING_DIRECTORIES` 阻断父仓库发现；详见 §9 A1–A9
+- **v2.3 补记（2026-12-04，独立终验后）**: 原 4×P0 全部实测闭环；终验发现新 P0——`findstr /s` 隐式递归经 junction 读沙箱外（含 Token）→ 已拒绝 `/s` 并收紧开关判定；附带 P2 修复（docs 端点关闭、chunked body 上限、health 审计、git `-F`/`--file`、pip `--path`）；详见 §9 A11–A13
 - **v2 变更摘要**: run_cmd 改 argv 结构白名单引擎（P0-1）；Origin 校验废除、改 Bridge Token + Host 校验（P0-2）；路径校验 recipe 写死 + 测试矩阵（P0-3）；P1 全部纳入；P2 采纳 6 项中 5 项（P2-6 文档硬字全部修复）
 
 ---
@@ -463,5 +464,8 @@ v1 复审已完成的攻击面（勿重复）：run_cmd 三层防御绕过（已
 | A8 | 助手消息判定用排除法，可能执行用户粘贴内容 | 新增 `assistantMessage` 正向选择器（配置后必须命中）；移除过宽 `[class*="self"]` ✅（P1-4） |
 | A9 | Token 对同用户进程可读（RFC 措辞失实）；审计可换行注入；busy 未置位 | §3.1 如实改写；审计字段转义 + 记录成功目标；执行期 `busy=true` 串行化 ✅（P1-5/6/7） |
 | A10 | confirm token 跨 session 复用 | args_hash 绑定 `tool::session_id`；跨会话重放 403 ✅（P2） |
+| A11 | `findstr /s` 隐式递归跟随 junction/symlink 读沙箱外（含 Token 文件） | `/s` 入拒绝开关；开关判定收紧为 `^/[A-Za-z]`（`//server/share` 按路径校验） ✅（终验新 P0） |
+| A12 | `/docs`、`/openapi.json`、`/redoc` 无鉴权无 Host 校验 | FastAPI `docs_url/redoc_url/openapi_url=None` 全部关闭 ✅（终验 P2） |
+| A13 | chunked body 绕过 CL 限制；health 拒绝未审计；`git -F` 读沙箱外；`pip --path` 越界枚举 | `/exec` 读原始 body 后二次限长 413；health 拒绝审计；`-f`/`--file` 入拒；pip `--path/--target` 入拒 ✅（终验 P2） |
 
 *END OF RFC v2*
