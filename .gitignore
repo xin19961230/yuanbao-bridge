@@ -8,3 +8,6 @@ dist/
 sandbox/
 .state-smoke/
 .smoke-server.log
+.pytest_cache/
+.coverage
+htmlcov/
