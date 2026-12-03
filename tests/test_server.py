@@ -175,6 +175,22 @@ def test_confirm_token_swap_args_403(client, auth):
     assert r2.status_code == 403
 
 
+def test_confirm_token_cross_session_403(client, auth):
+    """为 session A 签发的 token 不能在 session B 使用。"""
+    if not __import__("shutil").which("git"):
+        pytest.skip("git not installed")
+    r1 = exec_req(client, auth, {
+        "tool": "run_cmd", "args": {"cmd": "git push"}, "session_id": "sess-A",
+    })
+    tok = r1.json()["confirm_token"]
+    r2 = exec_req(client, auth, {
+        "tool": "run_cmd", "args": {"cmd": "git push"},
+        "confirm_token": tok, "session_id": "sess-B",
+    })
+    assert r2.status_code == 403
+    assert r2.json()["code"] == "bad_confirm_token"
+
+
 # ===========================================================================
 # 熔断与手动继续
 # ===========================================================================

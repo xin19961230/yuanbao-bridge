@@ -109,7 +109,8 @@ async def exec_tool(request: Request) -> JSONResponse:
         security.audit("loop_breaker", session=session_id)
         return _err(e.code, e.message, e.status)
 
-    args_hash = security.hash_args(tool, args)
+    # token 绑定 tool+args+session（P2：跨会话复用也拒绝）
+    args_hash = security.hash_args(f"{tool}::{session_id}", args)
 
     fn = TOOLS[tool]["fn"]
     confirmed = False
