@@ -33,6 +33,10 @@ class TestGitDangerousFlags:
         "git diff --outputfile=x",                # opt.startswith(deny) 分支
         "git commit -F C:\\outside\\msg.txt",      # 终验 P2：-F 读沙箱外文件
         "git commit --file=C:\\outside\\msg.txt",
+        "git commit -FC:\\outside\\msg.txt",       # 终验 P1：附着式短选项
+        "git commit --allow-empty -FC:\\outside\\token",
+        "git commit -amfix -FC:\\outside\\x",
+        "git commit -cuser.name=evil -m x",
         "git branch --edit-description",           # 编辑器交互挂起
     ])
     def test_dangerous_flag_denied(self, cmd):
@@ -50,6 +54,14 @@ class TestGitDangerousFlags:
     def test_write_ops_need_confirm(self, cmd):
         with pytest.raises(tools.NeedsConfirm):
             tools.tool_run_cmd({"cmd": cmd})
+
+    @pytest.mark.skipif(not _have("git"), reason="git not installed")
+    def test_attached_message_value_not_false_positive(self):
+        """-mfix 的 fix 是消息值，不应被当作 -f 危险字母误杀（但仍属 commit 确认档）。"""
+        with pytest.raises(tools.NeedsConfirm):
+            tools.tool_run_cmd({"cmd": "git commit -mfix-msg"})
+        out = tools.tool_run_cmd({"cmd": "git commit -mfix-msg"}, _confirmed=True)
+        assert "exit" in out
 
     @pytest.mark.skipif(not _have("git"), reason="git not installed")
     def test_commit_message_containing_flag_text_needs_confirm(self, sandbox):

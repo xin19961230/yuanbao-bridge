@@ -89,6 +89,18 @@ def test_confirm_token_wrong_type_400(client, auth):
     assert r.json()["code"] == "invalid_args"
 
 
+def test_mock_page_served(client):
+    r = client.get("/mock")
+    assert r.status_code == 200
+    assert 'id="chat"' in r.text and 'class="send"' in r.text
+    assert "[[TOOL]]" in r.text
+
+
+def test_mock_page_bad_host_403(client):
+    r = client.get("/mock", headers={"Host": "evil.com"})
+    assert r.status_code == 403
+
+
 def test_display_safe_strips_zwsp():
     from server.app import _display_safe
     s = _display_safe("git push​ --force\x07")

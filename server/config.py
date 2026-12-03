@@ -101,6 +101,11 @@ SCRIPT_RUNNERS = ("python", "node")
 # git 危险 flag（出现在任意参数位置都硬拒；RFC §2.3 flag 面加固）
 # git 危险 flag 兜底精确项（小写比较）：-c 配置注入；-f 强删等价（-F 读任意文件见前缀）
 GIT_DENY_ARG_EXACT = ("-c", "-f")
+
+# 附着式短选项簇（-F<path> / -aF<path> / -c<cfg>）：簇内命中危险字母即拒
+GIT_DANGEROUS_SHORT_LETTERS = ("c", "C", "f", "F")
+# 取值型短选项字母：其后的字符是值不是 flag（如 -mfix 的 fix）
+GIT_SHORT_VALUE_LETTERS = ("m", "S", "t", "u", "o", "b", "B", "D", "M", "X", "J", "L", "R", "W", "e", "l", "x")
 GIT_DENY_ARG_PREFIXES = (
     "--upload-pack", "--receive-pack", "--exec-path", "--output",
     "--ext-diff", "--textconv", "--config-env", "--git-dir", "--work-tree",

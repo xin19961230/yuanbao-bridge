@@ -8,7 +8,9 @@
 - P2：关闭 `/docs` 等无鉴权端点、chunked body 上限、health 拒绝审计、git `-F/--file`、pip `--path/--target`
 - 客户端：执行签名 30s 去重（防虚拟列表重渲染重复执行）
 - 弹窗展示消毒（零宽/控制字符转义，防视觉伪装）；`GIT_EDITOR/GIT_PAGER` 非交互化 + `--edit-description` 拒绝（防编辑器挂起）
-- 测试：pytest 204 项；node 27 项
+- 定向终验 P1：`git commit -F<path>` 附着式短选项 → 短选项簇语义扫描（`-aF<path>`、`-c<cfg>` 一并拦截，`-mfix` 不误伤）
+- 新增本地 `/mock` 聊天页：不登录元宝即可端到端预检脚本⇄服务链路（仅回环）
+- 测试：pytest 211 项；node 27 项
 
 ## v0.2.2 — 2026-12-04
 

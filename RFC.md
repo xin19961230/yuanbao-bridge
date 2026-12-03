@@ -467,5 +467,7 @@ v1 复审已完成的攻击面（勿重复）：run_cmd 三层防御绕过（已
 | A11 | `findstr /s` 隐式递归跟随 junction/symlink 读沙箱外（含 Token 文件） | `/s` 入拒绝开关；开关判定收紧为 `^/[A-Za-z]`（`//server/share` 按路径校验） ✅（终验新 P0） |
 | A12 | `/docs`、`/openapi.json`、`/redoc` 无鉴权无 Host 校验 | FastAPI `docs_url/redoc_url/openapi_url=None` 全部关闭 ✅（终验 P2） |
 | A13 | chunked body 绕过 CL 限制；health 拒绝未审计；`git -F` 读沙箱外；`pip --path` 越界枚举 | `/exec` 读原始 body 后二次限长 413；health 拒绝审计；`-f`/`--file` 入拒；pip `--path/--target` 入拒 ✅（终验 P2） |
+| A14 | `git commit -F<path>` 附着式短选项（含 `-aF<path>`）绕过 `-F` 精确匹配 | 短选项簇语义扫描（危险字母 c/C/f/F；遇取值字母 m/S/t… 断尾防误伤 `-mfix`） ✅（定向终验 P1） |
+| A15 | M3 前无法在不登录元宝时验证链路 | 本地 `/mock` 聊天页（仅回环、Host 校验），脚本 `@match` 该页，可端到端预检 ✅（测试辅助） |
 
 *END OF RFC v2*

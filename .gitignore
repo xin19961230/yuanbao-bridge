@@ -13,3 +13,5 @@ sandbox/
 htmlcov/
 .smoke-findstr.json
 .venv-check/
+.mock-page.html
+.mock-script.js

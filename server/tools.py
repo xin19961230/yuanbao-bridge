@@ -220,8 +220,16 @@ def _kill_tree(pid: int) -> None:
 
 
 def _git_flag_dangerous(lower_arg: str) -> bool:
-    """P0-1：双向前缀闭合判定，堵长选项缩写（--upl / --upload-pa）。"""
+    """P0-1：双向前缀闭合判定，堵长选项缩写（--upl / --upload-pa）。
+    P1：短选项簇解析，堵 -F<path> / -aF<path> / -c<cfg> 附着式写法。"""
     opt = lower_arg.split("=", 1)[0]
+    # 附着式短选项簇（单横线且长度>2）——按 git 短选项语义逐字母扫描
+    if opt.startswith("-") and not opt.startswith("--") and len(opt) > 2:
+        for ch in opt[1:]:
+            if ch in config.GIT_DANGEROUS_SHORT_LETTERS:
+                return True
+            if ch in config.GIT_SHORT_VALUE_LETTERS:
+                break   # 后续字符属于该选项的值，不再当 flag 解析
     for e in config.GIT_DENY_ARG_EXACT:
         if lower_arg == e or opt == e:
             return True

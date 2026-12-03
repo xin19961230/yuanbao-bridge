@@ -12,7 +12,7 @@ import time
 import unicodedata
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 
 from . import config, security
 from .tools import TOOLS, NeedsConfirm, ToolError
@@ -106,6 +106,66 @@ async def get_config(request: Request) -> JSONResponse:
         "cmd_timeout_ms": config.CMD_TIMEOUT_SECONDS * 1000,
         "tools": [{"name": k, "desc": v["desc"]} for k, v in sorted(TOOLS.items())],
     })
+
+
+MOCK_PAGE = """<!doctype html>
+<html lang="zh"><head><meta charset="utf-8">
+<title>Yuanbao Bridge Mock</title>
+<style>
+body{{font:14px/1.6 sans-serif;max-width:720px;margin:20px auto;padding:0 12px}}
+#chat{{border:1px solid #ccc;border-radius:8px;min-height:300px;padding:10px;margin-bottom:10px}}
+.msg{{margin:6px 0;padding:8px 10px;border-radius:8px;white-space:pre-wrap}}
+.user{{background:#eef4ff}}
+.assistant{{background:#f5f5f5}}
+textarea{{width:100%;height:70px}}
+</style></head><body>
+<h3>Yuanbao Bridge · 本地 Mock 页面</h3>
+<p>用于不登录元宝时验证"脚本 ⇄ 本地服务"链路。试试："列出目录" 或 "读取测试文件"。</p>
+<div id="chat"></div>
+<textarea placeholder="输入消息…"></textarea>
+<button class="send">发送</button>
+<script>
+(function(){{
+  var ROOT = {root_json};
+  var chat = document.getElementById('chat');
+  function add(cls, text) {{
+    var d = document.createElement('div');
+    d.className = 'msg ' + cls;
+    d.textContent = text;
+    chat.appendChild(d);
+    return d;
+  }}
+  function reply(text) {{
+    if (/列出|目录|list/i.test(text)) {{
+      return '[[TOOL]] list_dir {{"path": "' + ROOT.replace(/\\\\/g, '\\\\\\\\') + '"}} [[/TOOL]]';
+    }}
+    if (/读取|read/i.test(text)) {{
+      return '[[TOOL]] read_file {{"path": "' + ROOT.replace(/\\\\/g, '\\\\\\\\') + '\\\\README-DEMO.txt"}} [[/TOOL]]';
+    }}
+    return '(mock) 收到：' + text;
+  }}
+  document.querySelector('button.send').addEventListener('click', function () {{
+    var ta = document.querySelector('textarea');
+    var text = ta.value.trim();
+    if (!text) return;
+    add('user', text);
+    ta.value = '';
+    var m = add('assistant', '思考中…');
+    setTimeout(function () {{ m.textContent = reply(text); }}, 250);
+  }});
+}})();
+</script></body></html>"""
+
+
+@app.get("/mock")
+async def mock_page(request: Request) -> HTMLResponse:
+    """本地 mock 聊天页：不登录元宝即可端到端验证桥接链路（仅回环可访问）。"""
+    try:
+        security.check_host(request.headers.get("host"))
+    except security.SecurityError:
+        return HTMLResponse("<h3>bad host</h3>", status_code=403)
+    root = str(config.SANDBOX_ROOTS[0]) if config.SANDBOX_ROOTS else "."
+    return HTMLResponse(MOCK_PAGE.format(root_json=json.dumps(root)))
 
 
 @app.post("/exec")
