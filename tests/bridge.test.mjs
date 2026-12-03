@@ -97,6 +97,18 @@ function appendMsg(env, cls, text) {
   return el;
 }
 
+test('流式：未完成标记不执行，完成后补执行（不丢调用）', async () => {
+  const env = makeEnv();
+  await boot(env);
+  const el = appendMsg(env, 'assistant', '[[TOOL]] list_dir {"path": "C:/sand');
+  await wait(350);
+  assert.equal(env.execCalls.length, 0);   // 未完成 → 不执行且不标记
+  el.textContent = '[[TOOL]] list_dir {"path": "C:/sandbox"} [[/TOOL]]';
+  await wait(500);
+  assert.equal(env.execCalls.length, 1);   // 完成后补执行
+  env.dom.window.close();
+});
+
 test('助手消息中的工具调用 → 执行 + 结果回填 + 自动发送', async () => {
   const env = makeEnv();
   await boot(env);

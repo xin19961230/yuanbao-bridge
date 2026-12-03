@@ -194,11 +194,11 @@
   var state = {
     serverCfg: null,
     loopCount: 0,
-    pendingConfirm: null,   // P2-2：只在内存，不落 GM 存储
     processed: new WeakSet(),
     busy: false,
     lastMutation: 0,
-    started: false
+    started: false,
+    autoSending: false
   };
 
   // ---------------------------------------------------------------------
@@ -458,7 +458,10 @@
           if (userEl) { state.processed.add(el); continue; }
         } catch (e) { /* 选择器无效时忽略该过滤 */ }
       }
-      // 先标记避免重复
+      // 先判断是否完整：不完整（流式中途）不标记，等下一次扫描
+      var parsed = P.parseToolCall(text);
+      if (parsed.kind === 'incomplete') { continue; }
+      // 标记避免重复
       state.processed.add(el);
       if (handleAssistantMessage(el, text)) { return; }
     }
