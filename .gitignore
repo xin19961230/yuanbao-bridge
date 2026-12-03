@@ -5,3 +5,6 @@ __pycache__/
 .trash/
 node_modules/
 dist/
+sandbox/
+.state-smoke/
+.smoke-server.log

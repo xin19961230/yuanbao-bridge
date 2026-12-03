@@ -1,0 +1,367 @@
+/*!
+ * Yuanbao Bridge — DOM 适配与桥接层（RFC v2 §1.1 / §3.7）
+ *
+ * 依赖：window.YBParser（parser.js，构建顺序在前）。
+ * 说明：元宝 DOM 结构未公开，选择器集中在 CONFIG.selectors，改版只需改配置。
+ */
+(function () {
+  'use strict';
+
+  var P = (typeof window !== 'undefined') ? window.YBParser : null;
+  if (!P) { console.warn('[YB] parser missing'); return; }
+
+  // ---------------------------------------------------------------------
+  // 配置（选择器集中管理，改版只改这里）
+  // ---------------------------------------------------------------------
+  var DEFAULTS = {
+    baseUrl: 'http://127.0.0.1:8765',
+    maxLoop: 8,            // 与 RFC §1.1 一致；可从 /config 拉取覆盖
+    autoInject: false,     // 自动注入系统提示词开关
+    autoSendDelayMs: 1200, // 自动回填发送间隔（风控缓冲，盲区3）
+    completeQuietMs: 1500, // 完成检测静默窗口
+    hardTimeoutMs: 90000,  // 单轮完成硬超时
+    selectors: {
+      chatRoot: '[class*="chat"], [class*="conversation"], main',
+      input: 'textarea, [contenteditable="true"]',
+      sendButton: 'button[type="submit"], [class*="send"]',
+      message: '[class*="message"], [class*="msg"], [class*="bubble"]'
+    }
+  };
+
+  function loadCfg() {
+    var saved = {};
+    try { saved = GM_getValue('yb_cfg', {}) || {}; } catch (e) { saved = {}; }
+    var cfg = JSON.parse(JSON.stringify(DEFAULTS));
+    Object.keys(saved).forEach(function (k) {
+      if (k === 'selectors') {
+        Object.keys(saved.selectors || {}).forEach(function (sk) { cfg.selectors[sk] = saved.selectors[sk]; });
+      } else if (saved[k] !== undefined) { cfg[k] = saved[k]; }
+    });
+    return cfg;
+  }
+
+  function saveCfg(cfg) { try { GM_setValue('yb_cfg', cfg); } catch (e) { /* 存储失败不致命 */ } }
+
+  var CFG = loadCfg();
+  var SESSION_ID = 'yb-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+  var state = {
+    serverCfg: null,
+    loopCount: 0,
+    pendingConfirm: null,   // P2-2：只在内存，不落 GM 存储
+    processed: new WeakSet(),
+    busy: false,
+    lastMutation: 0,
+    started: false
+  };
+
+  // ---------------------------------------------------------------------
+  // 浮层面板
+  // ---------------------------------------------------------------------
+  var panel = null;
+  function ui(text, opts) {
+    if (!panel) {
+      panel = document.createElement('div');
+      panel.id = 'yb-panel';
+      panel.style.cssText = [
+        'position:fixed', 'right:14px', 'bottom:14px', 'z-index:2147483647',
+        'max-width:340px', 'padding:8px 10px', 'border-radius:8px',
+        'background:rgba(20,20,24,.92)', 'color:#eee', 'font:12px/1.5 sans-serif',
+        'box-shadow:0 4px 16px rgba(0,0,0,.35)', 'white-space:pre-wrap'
+      ].join(';');
+      document.body.appendChild(panel);
+    }
+    panel.textContent = '⚡ ' + text;
+    panel.style.display = 'block';
+    if (opts && opts.continue) {
+      var btn = document.createElement('button');
+      btn.textContent = '继续';
+      btn.style.cssText = 'margin-left:8px;padding:2px 10px;cursor:pointer';
+      btn.onclick = opts.continue;
+      panel.appendChild(btn);
+    }
+    if (opts && opts.autoHideMs) {
+      var t = opts.autoHideMs;
+      setTimeout(function () { if (panel.textContent.indexOf(text.slice(0, 12)) !== -1) { panel.style.display = 'none'; } }, t);
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Token / HTTP（RFC §2.2 / §3.7）
+  // ---------------------------------------------------------------------
+  function getToken(forcePrompt) {
+    var tok = null;
+    try { tok = GM_getValue('yb_token', null); } catch (e) { tok = null; }
+    if (!tok || forcePrompt) {
+      tok = window.prompt('请粘贴本地服务启动时打印的 Bridge Token：', '');
+      if (tok && tok.trim()) {
+        tok = tok.trim();
+        try { GM_setValue('yb_token', tok); } catch (e) { /* 下次再问 */ }
+        return tok;
+      }
+      return null;
+    }
+    return tok;
+  }
+
+  function request(method, path, body) {
+    return new Promise(function (resolve, reject) {
+      var token = getToken(false);
+      if (!token) { reject(new Error('NO_TOKEN')); return; }
+      GM_xmlhttpRequest({
+        method: method,
+        url: CFG.baseUrl + path,
+        headers: { 'Content-Type': 'application/json', 'X-Bridge-Token': token },
+        data: body ? JSON.stringify(body) : undefined,
+        timeout: (CFG.serverCfg && CFG.serverCfg.cmd_timeout_ms ? CFG.serverCfg.cmd_timeout_ms : 120000) + 10000, // P1-8
+        onload: function (res) {
+          var data;
+          try { data = JSON.parse(res.responseText); } catch (e) { reject(new Error('BAD_JSON')); return; }
+          if (res.status >= 200 && res.status < 300) { resolve(data); }
+          else { reject(new Error((data && data.code) || ('HTTP_' + res.status))); }
+        },
+        onerror: function () { reject(new Error('NETWORK')); },
+        ontimeout: function () { reject(new Error('TIMEOUT')); }
+      });
+    });
+  }
+
+  function fetchConfig() {
+    return request('GET', '/config').then(function (cfg) {
+      state.serverCfg = cfg;
+      if (typeof cfg.max_loop_depth === 'number') { CFG.maxLoop = cfg.max_loop_depth; }
+      return cfg;
+    }).catch(function () { return null; });
+  }
+
+  // ---------------------------------------------------------------------
+  // DOM 注入（RFC §3.7：原生 setter + input 事件，React 受控组件必需）
+  // ---------------------------------------------------------------------
+  function findInput() {
+    var els = document.querySelectorAll(CFG.selectors.input);
+    for (var i = els.length - 1; i >= 0; i--) {
+      var el = els[i];
+      if (el.offsetParent !== null || el.getClientRects().length > 0) { return el; }
+    }
+    return null;
+  }
+
+  function findSendButton() {
+    var els = document.querySelectorAll(CFG.selectors.sendButton);
+    for (var i = els.length - 1; i >= 0; i--) {
+      var el = els[i];
+      if (!el.disabled && (el.offsetParent !== null || el.getClientRects().length > 0)) { return el; }
+    }
+    return null;
+  }
+
+  function setInputValue(el, text) {
+    if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+      var proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      var setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+      setter.call(el, text);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    } else {
+      // contenteditable
+      el.focus();
+      el.textContent = text;
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
+    }
+  }
+
+  function clickSend(el) {
+    var btn = findSendButton();
+    if (btn) { btn.click(); return true; }
+    // 兜底：回车
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+    return true;
+  }
+
+  function sendMessage(text, manual) {
+    var el = findInput();
+    if (!el) { ui('找不到输入框（选择器需适配）。', { autoHideMs: 6000 }); return false; }
+    setInputValue(el, text);
+    setTimeout(function () { clickSend(el); }, 120);
+    if (!manual) {
+      state.loopCount += 1;
+      if (state.loopCount > CFG.maxLoop) {
+        ui('已达循环上限（' + CFG.maxLoop + '）。点击继续。', {
+          continue: function () {
+            state.loopCount = 0;
+            request('POST', '/loop-reset', { session_id: SESSION_ID }).catch(function () {});
+            ui('已重置循环计数。');
+          }
+        });
+        return false;
+      }
+    }
+    return true;
+  }
+
+  // ---------------------------------------------------------------------
+  // 系统提示词（RFC §2.4）
+  // ---------------------------------------------------------------------
+  function buildBootstrap() {
+    var roots = state.serverCfg && state.serverCfg.sandbox_roots && state.serverCfg.sandbox_roots.length
+      ? state.serverCfg.sandbox_roots.join(' ; ')
+      : '（未连接本地服务，先启动 server 再注入）';
+    return [
+      '【系统提示：本地工具桥已连接】',
+      '你可以通过输出工具标记调用我电脑上的本地工具。格式（一次回复只调用一个工具）：',
+      '[[TOOL]] tool_name {"参数": "值"} [[/TOOL]]',
+      '可用工具：',
+      '- read_file {"path": "绝对路径"}  读取文本文件（≤1MB）',
+      '- list_dir {"path": "绝对路径"}   列出目录',
+      '- write_file {"path": "...", "content": "..."}  写文件（旧内容自动备份）',
+      '- run_cmd {"cmd": "命令"}  执行受控命令（git 只读/python 跑沙箱脚本等；脚本执行会弹确认框）',
+      '你的文件操作范围（沙箱根）：' + roots,
+      '调用后你会收到 [[TOOL_RESULT]]...[/TOOL_RESULT] 格式的结果。',
+      '需要时多次调用；不需要工具时正常回复，绝不输出 [[TOOL]] 标记。',
+      '示例：',
+      '[[TOOL]] list_dir {"path": "' + (state.serverCfg && state.serverCfg.sandbox_roots[0] || 'C:/path/to/sandbox').replace(/\\/g, '\\\\') + '"} [[/TOOL]]'
+    ].join('\n');
+  }
+
+  function injectBootstrap() {
+    fetchConfig().then(function () {
+      var ok = sendMessage(buildBootstrap(), true);
+      if (ok) { ui('系统提示词已注入并发送。', { autoHideMs: 4000 }); }
+    });
+  }
+
+  // ---------------------------------------------------------------------
+  // 工具调用处理（confirm → exec → 回填）
+  // ---------------------------------------------------------------------
+  function execTool(tool, args, confirmToken) {
+    return request('POST', '/exec', {
+      tool: tool,
+      args: args,
+      confirm_token: confirmToken || null,
+      session_id: SESSION_ID
+    }).then(function (resp) {
+      if (resp && resp.need_confirm) {
+        var yes = window.confirm(resp.confirm_question || '确认执行该命令？');
+        if (!yes) { return { ok: false, error: '用户拒绝执行' }; }
+        return execTool(tool, args, resp.confirm_token);
+      }
+      return resp;
+    });
+  }
+
+  function injectResult(payload) {
+    var body = payload.ok
+      ? String(payload.result)
+      : ('[error] ' + String(payload.error || 'unknown'));
+    var text = '[[TOOL_RESULT]]\n' + P.sanitizeResult(body) + '\n[/TOOL_RESULT]';
+    setTimeout(function () { sendMessage(text, false); }, CFG.autoSendDelayMs);
+  }
+
+  function handleAssistantMessage(el, text) {
+    var parsed = P.parseToolCall(text);
+    if (parsed.kind === 'tool') {
+      ui('调用工具: ' + parsed.tool);
+      execTool(parsed.tool, parsed.args || {}).then(function (resp) {
+        injectResult(resp || { ok: false, error: 'empty response' });
+        ui('工具 ' + parsed.tool + ' ' + ((resp && resp.ok) ? '完成' : '失败'));
+      }).catch(function (e) {
+        injectResult({ ok: false, error: '本地服务不可达/被拒: ' + e.message });
+        if (e.message === 'NO_TOKEN' || e.message === 'token_invalid') { getToken(true); }
+        ui('桥接错误: ' + e.message);
+      });
+      return true;
+    }
+    if (parsed.kind === 'incomplete') {
+      // 流式中途：等待完成信号看门狗，不在这里动作
+      return false;
+    }
+    if (parsed.kind === 'error') {
+      ui('工具标记解析失败(' + parsed.reason + ')，已忽略。', { autoHideMs: 5000 });
+      return true;
+    }
+    return false;
+  }
+
+  // ---------------------------------------------------------------------
+  // 观察者（完成信号 = 发送按钮可用 + 静默窗口）
+  // ---------------------------------------------------------------------
+  function scanMessages() {
+    if (state.busy) { return; }
+    var nodes = document.querySelectorAll(CFG.selectors.message);
+    for (var i = nodes.length - 1; i >= 0; i--) {
+      var el = nodes[i];
+      if (state.processed.has(el)) { continue; }
+      var text = (el.innerText || '').trim();
+      if (!text || text.indexOf(P.START) === -1) { continue; }
+      // 只处理含 START 的消息；先标记避免重复
+      state.processed.add(el);
+      if (handleAssistantMessage(el, text)) { return; }
+    }
+  }
+
+  function armObserver() {
+    var timer = null;
+    function schedule() {
+      if (timer) { clearTimeout(timer); }
+      timer = setTimeout(check, CFG.completeQuietMs);
+    }
+    function check() {
+      // 完成检测：静默窗口内无新变更
+      if (Date.now() - state.lastMutation >= CFG.completeQuietMs) { scanMessages(); }
+      else { timer = setTimeout(check, 400); }
+    }
+    var mo = new MutationObserver(function () {
+      state.lastMutation = Date.now();
+      schedule();
+    });
+    var root = document.querySelector(CFG.selectors.chatRoot) || document.body;
+    mo.observe(root, { childList: true, subtree: true, characterData: true });
+  }
+
+  // 手动发送检测：重置循环计数（RFC §1.1 计数定义域）
+  function armManualSendReset() {
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' && !e.shiftKey) { state.loopCount = 0; }
+    }, true);
+    document.addEventListener('click', function (e) {
+      var btn = e.target && e.target.closest ? e.target.closest(CFG.selectors.sendButton) : null;
+      if (btn) { state.loopCount = 0; }
+    }, true);
+  }
+
+  // ---------------------------------------------------------------------
+  // 菜单与启动
+  // ---------------------------------------------------------------------
+  function registerMenus() {
+    GM_registerMenuCommand('设置 Bridge Token', function () { getToken(true); });
+    GM_registerMenuCommand('注入系统提示词并发送', function () { injectBootstrap(); });
+    GM_registerMenuCommand((CFG.autoInject ? '关闭' : '开启') + '自动注入', function () {
+      CFG.autoInject = !CFG.autoInject; saveCfg(CFG);
+      ui('自动注入已' + (CFG.autoInject ? '开启' : '关闭'));
+    });
+    GM_registerMenuCommand('查看连接状态', function () {
+      request('GET', '/health').then(function (h) {
+        ui('服务在线 · 协议 v' + h.protocol_version);
+      }).catch(function (e) { ui('服务不可达: ' + e.message); });
+    });
+  }
+
+  function start() {
+    if (state.started) { return; }
+    state.started = true;
+    registerMenus();
+    armManualSendReset();
+    fetchConfig().then(function () {
+      if (CFG.autoInject) {
+        setTimeout(function () { injectBootstrap(); }, 2500);
+      }
+      ui('Yuanbao Bridge 就绪。菜单可注入系统提示词。', { autoHideMs: 6000 });
+    });
+    armObserver();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', start);
+  } else {
+    start();
+  }
+}());
