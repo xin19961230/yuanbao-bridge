@@ -38,6 +38,13 @@ def test_health_no_token_ok(client):
     assert "sandbox_roots" not in r.json()
 
 
+def test_health_bad_host_403(client):
+    """P1-2：health 也必须做 Host 校验。"""
+    r = client.get("/health", headers={"Host": "evil.com"})
+    assert r.status_code == 403
+    assert r.json()["code"] == "bad_host"
+
+
 def test_exec_missing_token_403(client):
     r = client.post("/exec", json={"tool": "list_dir", "args": {"path": "C:\\"}})
     assert r.status_code == 403
@@ -203,7 +210,12 @@ def test_write_with_trash(client, auth, sandbox):
 def test_audit_file_records_events(client, auth, sandbox):
     from server import security
     exec_req(client, auth, {"tool": "read_file", "args": {"path": str(sandbox / "nope.txt")}})
+    f = sandbox / "ok.txt"
+    f.write_text("ok", encoding="utf-8")
+    exec_req(client, auth, {"tool": "read_file", "args": {"path": str(f)}})
     for h in security.audit_logger().handlers:
         h.flush()
     log = config.AUDIT_FILE.read_text(encoding="utf-8")
     assert "tool_error" in log
+    # P1-6：成功执行记录目标路径
+    assert "exec_ok" in log and "ok.txt" in log

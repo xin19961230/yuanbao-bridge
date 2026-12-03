@@ -58,9 +58,10 @@ CMD_FORBIDDEN_CHARS = ("&", "|", ">", "<", "`", "%", "^", "!", "\n", "\r", "'")
 # deny: 一律硬拒（含确认也不行）；不在任何表中的子命令 → 硬拒
 CMD_PATTERNS: dict[str, dict[str, tuple[str, ...]]] = {
     "git": {
-        "auto": ("status", "log", "diff", "show", "branch", "add", "commit",
-                 "stash", "fetch", "--version", "--help", "-v", "-h", "help"),
-        "confirm": ("push", "pull", "reset"),
+        "auto": ("status", "log", "diff", "show", "branch",
+                 "--version", "--help", "-v", "-h", "help"),
+        # 写操作与网络操作全部需确认（P0-1/P1-1：fetch 是网络+可指定执行程序的复合原语）
+        "confirm": ("push", "pull", "reset", "fetch", "add", "commit", "stash"),
         "deny": ("-c", "config", "--upload-pack", "--receive-pack", "apply",
                  "am", "archive", "bisect", "clone", "gc", "init", "merge",
                  "mv", "rebase", "rm", "tag", "worktree", "remote"),
@@ -101,7 +102,12 @@ GIT_DENY_ARG_PREFIXES = (
     "--upload-pack", "--receive-pack", "--exec-path", "--output",
     "--ext-diff", "--textconv", "--config-env", "--git-dir", "--work-tree",
     "--namespace", "--no-pager=", "--pager=",
+    "--no-index",     # P0-4：读沙箱外任意文件（含 token 文件）
+    "--exec",         # push 的任意执行面
 )
+
+# findstr 的危险开关：/f: /g: 从文件读列表；/d: 目录搜索（P0-3 关联）
+FINDSTR_DENY_ARG_PREFIXES = ("/f:", "/g:", "/d:", "@")
 
 # where 的递归开关 /r 可枚举沙箱外目录 → 拒（RFC §3.2 读边界）
 WHERE_DENY_ARG_PREFIXES = ("/r",)
@@ -119,7 +125,7 @@ LOOP_WINDOW_SECONDS = 300
 # ---------------------------------------------------------------------------
 # confirm token
 # ---------------------------------------------------------------------------
-CONFIRM_TOKEN_TTL_SECONDS = 60
+CONFIRM_TOKEN_TTL_SECONDS = 180
 
 # ---------------------------------------------------------------------------
 # 审计日志

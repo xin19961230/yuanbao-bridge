@@ -25,8 +25,10 @@
       input: 'textarea, [contenteditable="true"]',
       sendButton: 'button[type="submit"], [class*="send"]',
       message: '[class*="message"], [class*="msg"], [class*="bubble"]',
-      // 用户侧气泡（尽量识别；识别不到时靠下方哨兵过滤兜底）
-      userMessage: '[class*="user"], [class*="mine"], [class*="self"], [data-role="user"]'
+      // 正向确认助手气泡（配置后优先；未配置则用 userMessage 排除法）
+      assistantMessage: '',
+      // 用户侧气泡（仅排除法用；不用过宽的 [class*="self"]，避免误杀）
+      userMessage: '[class*="user"], [class*="mine"], [data-role="user"]'
     }
   };
 
@@ -53,7 +55,9 @@
     busy: false,
     lastMutation: 0,
     started: false,
-    autoSending: false
+    autoSending: false,
+    incompleteSince: new WeakMap(),
+    watchdogTimer: null
   };
 
   // ---------------------------------------------------------------------
@@ -267,6 +271,7 @@
     var parsed = P.parseToolCall(text);
     if (parsed.kind === 'tool') {
       ui('调用工具: ' + parsed.tool);
+      state.busy = true;   // P1-7：执行期间串行化
       execTool(parsed.tool, parsed.args || {}).then(function (resp) {
         injectResult(resp || { ok: false, error: 'empty response' });
         ui('工具 ' + parsed.tool + ' ' + ((resp && resp.ok) ? '完成' : '失败'));
@@ -274,6 +279,8 @@
         injectResult({ ok: false, error: '本地服务不可达/被拒: ' + e.message });
         if (e.message === 'NO_TOKEN' || e.message === 'token_invalid') { getToken(true); }
         ui('桥接错误: ' + e.message);
+      }).then(function () {
+        state.busy = false;
       });
       return true;
     }
@@ -307,15 +314,36 @@
         continue;
       }
       var userSel = CFG.selectors.userMessage;
-      if (userSel && el.closest) {
+      if (CFG.selectors.assistantMessage) {
+        // P1-4：配置了正向选择器 → 必须命中才处理
+        var okAssistant = false;
+        if (el.closest) {
+          try { okAssistant = !!el.closest(CFG.selectors.assistantMessage); } catch (e) { okAssistant = false; }
+        }
+        if (!okAssistant) { continue; }
+      } else if (userSel && el.closest) {
         try {
           var userEl = el.closest(userSel);
           if (userEl) { state.processed.add(el); continue; }
         } catch (e) { /* 选择器无效时忽略该过滤 */ }
       }
-      // 先判断是否完整：不完整（流式中途）不标记，等下一次扫描
+      // P1-3：未完成（流式中途）不标记；看门狗超时则丢弃并告警
       var parsed = P.parseToolCall(text);
-      if (parsed.kind === 'incomplete') { continue; }
+      if (parsed.kind === 'incomplete') {
+        var since = state.incompleteSince.get(el);
+        if (!since) {
+          state.incompleteSince.set(el, Date.now());
+          if (state.watchdogTimer) { clearTimeout(state.watchdogTimer); }
+          state.watchdogTimer = setTimeout(scanMessages, CFG.hardTimeoutMs);
+        } else if (Date.now() - since >= CFG.hardTimeoutMs) {
+          state.processed.add(el);
+          ui('工具标记不完整且超时，已丢弃该轮。', { autoHideMs: 8000 });
+        } else {
+          if (state.watchdogTimer) { clearTimeout(state.watchdogTimer); }
+          state.watchdogTimer = setTimeout(scanMessages, CFG.hardTimeoutMs - (Date.now() - since));
+        }
+        continue;
+      }
       // 标记避免重复
       state.processed.add(el);
       if (handleAssistantMessage(el, text)) { return; }

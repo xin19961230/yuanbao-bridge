@@ -67,10 +67,15 @@ def _preflight(raw: str) -> None:
             raise SecurityError("invalid_path", "path form not allowed", 403)
 
 
+def _has_git_component(path_str: str) -> bool:
+    return any(part.lower() == ".git" for part in re.split(r"[\\/]+", path_str) if part)
+
+
 def _within_roots(resolved: str) -> bool:
     for root in config.SANDBOX_ROOTS:
+        root_r = os.path.realpath(str(root))
         try:
-            if os.path.commonpath([str(root), resolved]) == str(root):
+            if os.path.normcase(os.path.commonpath([root_r, resolved])) == os.path.normcase(root_r):
                 return True
         except ValueError:
             continue
@@ -84,6 +89,9 @@ def validate_path(raw_path: str) -> Path:
         resolved = os.path.realpath(raw_path)
     except (OSError, ValueError, RuntimeError) as e:
         raise SecurityError("invalid_path", f"unresolvable path ({type(e).__name__})", 403)
+    # P0-2：realpath 之后再做 .git 组件判黑（堵 8.3 短名 GIT~1 绕过）
+    if _has_git_component(resolved):
+        raise SecurityError("invalid_path", "path form not allowed", 403)
     if not _within_roots(resolved):
         raise SecurityError("path_outside_sandbox", "path is outside the allowed sandbox", 403)
     return Path(resolved)
@@ -94,6 +102,8 @@ def validate_path_for_create(raw_path: str) -> Path:
     p = validate_path(raw_path)          # 先走完整 recipe（含对父链的 realpath）
     if not p.exists():
         parent = Path(os.path.realpath(p.parent))
+        if _has_git_component(str(parent)):
+            raise SecurityError("invalid_path", "path form not allowed", 403)
         if not _within_roots(str(parent)):
             raise SecurityError("path_outside_sandbox", "path is outside the allowed sandbox", 403)
     return p
@@ -223,10 +233,13 @@ def audit_logger() -> logging.Logger:
 
 
 def audit(event: str, **fields) -> None:
-    """结构化审计行。fields 截断防膨胀。"""
+    """结构化审计行。fields 转义控制字符（防换行注入伪造）并截断防膨胀。"""
+    def _clean(v) -> str:
+        return str(v).replace("\r", "\\r").replace("\n", "\\n").replace("\t", "\\t")
+
     parts = []
     for k, v in fields.items():
-        s = str(v)
+        s = _clean(v)
         limit = 500 if k == "args" else 200
         if len(s) > limit:
             s = s[:limit] + "..."

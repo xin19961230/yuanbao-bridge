@@ -19,7 +19,7 @@
 
   var START = '[[TOOL]]';
   var END = '[[/TOOL]]';
-  var NAME_RE = /^[a-z_][a-z0-9_]*/i;
+  var NAME_RE = /^[a-z_][a-z0-9_]*/;   // 仅小写工具名（RFC §2.1）
   var LINE_FALLBACK_TOOLS = { read_file: true, list_dir: true };
 
   function isWs(c) {

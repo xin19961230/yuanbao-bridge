@@ -51,9 +51,13 @@ def _auth(request: Request, *, need_token: bool = True) -> JSONResponse | None:
 
 
 @app.get("/health")
-async def health() -> dict:
-    # 免 Token（无敏感信息），Host 校验在中间件统一做
-    return {"ok": True, "protocol_version": config.PROTOCOL_VERSION}
+async def health(request: Request) -> JSONResponse:
+    # Host 校验对所有端点生效（P1-2：此前 health 漏检）
+    try:
+        security.check_host(request.headers.get("host"))
+    except security.SecurityError:
+        return _err("bad_host", "host header not allowed", 403)
+    return JSONResponse({"ok": True, "protocol_version": config.PROTOCOL_VERSION})
 
 
 @app.get("/config")
@@ -144,7 +148,9 @@ async def exec_tool(request: Request) -> JSONResponse:
         return _err("internal_error", "internal server error (see server logs)", 500)
 
     dt = time.monotonic() - t0
-    security.audit("exec_ok", tool=tool, confirmed=confirmed,
+    # P1-6：成功执行也记录目标（事后可追溯读了什么/写了什么/跑了什么）
+    target = args.get("path") or args.get("cmd") or ""
+    security.audit("exec_ok", tool=tool, target=target, confirmed=confirmed,
                    elapsed_ms=int(dt * 1000), result_len=len(result) if isinstance(result, str) else 0)
     return JSONResponse({
         "ok": True, "result": result, "need_confirm": False, "elapsed_ms": int(dt * 1000),

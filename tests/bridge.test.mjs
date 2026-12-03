@@ -20,7 +20,7 @@ const HTML = `<!doctype html><html><body>
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function makeEnv({ responses, confirmResult = true, maxLoop = 8 } = {}) {
+function makeEnv({ responses, confirmResult = true, maxLoop = 8, hardTimeoutMs = 5000 } = {}) {
   const dom = new JSDOM(HTML, {
     url: 'https://yuanbao.tencent.com/chat',
     pretendToBeVisual: true,
@@ -33,9 +33,10 @@ function makeEnv({ responses, confirmResult = true, maxLoop = 8 } = {}) {
       completeQuietMs: 40,
       autoSendDelayMs: 10,
       autoInject: false,
+      hardTimeoutMs: hardTimeoutMs,
       selectors: {
         chatRoot: '#chat', input: 'textarea', sendButton: 'button.send',
-        message: '.msg', userMessage: '.user',
+        message: '.msg', userMessage: '.user', assistantMessage: '',
       },
     }],
   ]);
@@ -96,6 +97,20 @@ function appendMsg(env, cls, text) {
   env.win.document.getElementById('chat').appendChild(el);
   return el;
 }
+
+test('看门狗：不完整标记超时 → 丢弃并告警，不再执行', async () => {
+  const env = makeEnv({ hardTimeoutMs: 200 });
+  await boot(env);
+  const el = appendMsg(env, 'assistant', '[[TOOL]] read_file {"path": "C:/sandbox');
+  await wait(500);   // 静默 40ms 设置 since → 200ms 后看门狗触发丢弃
+  assert.equal(env.execCalls.length, 0);
+  const panel = env.win.document.getElementById('yb-panel');
+  assert.match(panel.textContent, /丢弃/);
+  el.textContent = '[[TOOL]] read_file {"path": "C:/sandbox/a.txt"} [[/TOOL]]';
+  await wait(300);
+  assert.equal(env.execCalls.length, 0);   // 已丢弃，不再补执行
+  env.dom.window.close();
+});
 
 test('流式：未完成标记不执行，完成后补执行（不丢调用）', async () => {
   const env = makeEnv();

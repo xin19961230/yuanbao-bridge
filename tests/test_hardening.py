@@ -5,7 +5,7 @@ import shutil
 
 import pytest
 
-from server import security, tools
+from server import config, security, tools
 from server.tools import ToolError
 
 
@@ -18,12 +18,18 @@ class TestGitDangerousFlags:
     @pytest.mark.skipif(not _have("git"), reason="git not installed")
     @pytest.mark.parametrize("cmd", [
         "git fetch --upload-pack=C:\\evil.exe",
+        "git fetch --upload-p=C:\\evil.bat",     # P0-1：缩写绕过回归
+        "git fetch --upload-pa=C:\\evil.bat",
+        "git fetch --upl=C:\\evil.bat",
+        "git diff --no-ind a.txt b.txt",         # P0-4：--no-index 缩写
+        "git diff --no-index a b",
         "git status --output=C:\\Windows\\temp\\x.txt",
-        "git diff --output=x.txt",                       # 任意路径写
+        "git diff --output=x.txt",
         "git log --output=x.txt",
         "git show --ext-diff HEAD",
         "git log --textconv -p",
-        "git status -c core.pager=calc",                 # -c 出现在任意位置
+        "git status -c core.pager=calc",
+        "git push --exec=evil origin main",       # push 本就要确认，但 flag 先拒
     ])
     def test_dangerous_flag_denied(self, cmd):
         with pytest.raises(security.SecurityError) as ei:
@@ -31,10 +37,23 @@ class TestGitDangerousFlags:
         assert ei.value.code == "cmd_not_allowed"
 
     @pytest.mark.skipif(not _have("git"), reason="git not installed")
-    def test_commit_message_containing_flag_text_ok(self, sandbox):
-        """提交信息里出现 '-c' 字样（作为值的一部分）不应误伤。"""
-        out = tools.tool_run_cmd({"cmd": 'git commit -m "fix -c handling docs"'})
-        assert "exit" in out   # 无仓库 → 非零退出，但引擎放行
+    @pytest.mark.parametrize("cmd", [
+        "git fetch origin",
+        "git add a.txt",
+        "git commit -m msg",
+        "git stash",
+    ])
+    def test_write_ops_need_confirm(self, cmd):
+        with pytest.raises(tools.NeedsConfirm):
+            tools.tool_run_cmd({"cmd": cmd})
+
+    @pytest.mark.skipif(not _have("git"), reason="git not installed")
+    def test_commit_message_containing_flag_text_needs_confirm(self, sandbox):
+        """提交信息含 '-c' 字样不再误判为危险 flag；但 commit 已降为确认档。"""
+        with pytest.raises(tools.NeedsConfirm):
+            tools.tool_run_cmd({"cmd": 'git commit -m "fix -c handling docs"'})
+        out = tools.tool_run_cmd({"cmd": 'git commit -m "fix -c handling docs"'}, _confirmed=True)
+        assert "exit" in out
 
 
 class TestWhereRecursion:
@@ -67,6 +86,75 @@ class TestGitDestructive:
     def test_soft_branch_delete_allowed(self):
         out = tools.tool_run_cmd({"cmd": "git branch -d tmp"})
         assert "exit" in out   # 无仓库 → 非零退出，但引擎放行
+
+
+class TestFindstrPathBoundary:
+    """P0-3：findstr 相对路径穿越必须被拦。"""
+
+    def test_relative_traversal_denied(self, sandbox, tmp_path):
+        if not shutil.which("findstr"):
+            pytest.skip("findstr not installed")
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "secret.txt").write_text("TOPSECRET", encoding="utf-8")
+        with pytest.raises(security.SecurityError) as ei:
+            tools.tool_run_cmd({"cmd": "findstr TOPSECRET ..\\outside\\secret.txt"})
+        assert ei.value.code == "path_outside_sandbox"
+
+    def test_relative_inside_allowed(self, sandbox):
+        if not shutil.which("findstr"):
+            pytest.skip("findstr not installed")
+        (sandbox / "t.txt").write_text("hello world\n", encoding="utf-8")
+        out = tools.tool_run_cmd({"cmd": 'findstr hello t.txt'})
+        assert "hello world" in out
+
+    def test_dir_switch_denied(self, sandbox):
+        if not shutil.which("findstr"):
+            pytest.skip("findstr not installed")
+        with pytest.raises(security.SecurityError):
+            tools.tool_run_cmd({"cmd": 'findstr /d:.. TOPSECRET x.txt'})
+
+
+class TestGitShortNameBypass:
+    """P0-2：8.3 短名（GIT~1）绕过 .git 保护。"""
+
+    def test_short_name_git_rejected(self, sandbox):
+        import ctypes
+        gitdir = sandbox / ".git"
+        gitdir.mkdir()
+        buf = ctypes.create_unicode_buffer(512)
+        rc = ctypes.windll.kernel32.GetShortPathNameW(str(gitdir), buf, 512)
+        if rc == 0 or not buf.value:
+            pytest.skip("8.3 short names not available on this volume")
+        short = buf.value
+        if short.lower().endswith("\\.git"):
+            pytest.skip("volume keeps .git long name")
+        with pytest.raises(security.SecurityError):
+            security.validate_path(short + "\\config")
+
+    def test_git_ceiling_blocks_parent_repo(self, tmp_path, monkeypatch):
+        """P0-4/P1-1：git 不得向上发现沙箱外的父仓库。"""
+        if not shutil.which("git"):
+            pytest.skip("git not installed")
+        import subprocess
+        repo = tmp_path / "parentrepo"
+        sub = repo / "sub"
+        sub.mkdir(parents=True)
+        subprocess.run(["git", "init"], cwd=repo, capture_output=True, check=True)
+        monkeypatch.setattr(config, "SANDBOX_ROOTS", [sub.resolve()])
+        out = tools.tool_run_cmd({"cmd": "git status"})
+        assert "128" in out   # not a git repository（因为 ceiling 阻断了父仓库发现）
+
+
+class TestAuditHardening:
+    def test_newline_injection_escaped(self):
+        security.audit("inj_test", args="line1\nFAKE-ENTRY 2026-01-01 root")
+        for h in security.audit_logger().handlers:
+            h.flush()
+        content = config.AUDIT_FILE.read_text(encoding="utf-8")
+        fake_lines = [ln for ln in content.splitlines() if ln.strip().startswith("FAKE-ENTRY")]
+        assert fake_lines == []            # 不能变成独立日志行
+        assert "\\nFAKE-ENTRY" in content   # 转义后保留在同一行
 
 
 class TestGitDirProtection:

@@ -129,7 +129,7 @@ def tool_write_file(args: dict) -> str:
     backup = _trash_backup(p)
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_suffix(p.suffix + ".ybtmp")
+        tmp = p.parent / (p.name + ".ybtmp")
         with open(tmp, "w", encoding="utf-8", newline="") as f:
             f.write(content)
             f.flush()
@@ -166,8 +166,7 @@ def _classify(program: str, rest: list[str]) -> str:
     if program in ("findstr", "where"):
         if program == "findstr":
             for a in rest:
-                la = a.lower()
-                if la.startswith(("/f:", "/g:", "@")):
+                if a.lower().startswith(config.FINDSTR_DENY_ARG_PREFIXES):
                     return "deny"
         else:  # where
             for a in rest:
@@ -219,6 +218,29 @@ def _kill_tree(pid: int) -> None:
         pass
 
 
+def _git_flag_dangerous(lower_arg: str) -> bool:
+    """P0-1：双向前缀闭合判定，堵长选项缩写（--upl / --upload-pa）。"""
+    opt = lower_arg.split("=", 1)[0]
+    for e in config.GIT_DENY_ARG_EXACT:
+        if lower_arg == e or opt == e:
+            return True
+    for d in config.GIT_DENY_ARG_PREFIXES:
+        if opt == d:
+            return True
+        if len(opt) >= 4 and d.startswith(opt):   # git 接受无歧义前缀缩写
+            return True
+        if opt.startswith(d):                     # --flag=value 形式
+            return True
+    return False
+
+
+def _pick_cwd() -> str:
+    for r in config.SANDBOX_ROOTS:
+        if Path(r).is_dir():
+            return str(r)
+    return os.getcwd()
+
+
 def tool_run_cmd(args: dict, _confirmed: bool = False) -> str:
     cmd = args.get("cmd", "")
     if not isinstance(cmd, str) or not cmd.strip():
@@ -241,14 +263,11 @@ def tool_run_cmd(args: dict, _confirmed: bool = False) -> str:
     exe = _resolve_program(program)
     verdict = _classify(program_key, rest)
 
-    # git 危险 flag 面（任意参数位置；-c/--upload-pack/--output 等）
+    # git 危险 flag 面（任意参数位置；双向前缀闭合防缩写绕过，P0-1）
     if program_key == "git":
         for a in rest:
             la = a.lower()
-            if la in config.GIT_DENY_ARG_EXACT:
-                security.audit("cmd_denied", program=program_key, verdict="flag", args=cmd)
-                raise SecurityError("cmd_not_allowed", "dangerous git flag not allowed", 403)
-            if la.startswith(config.GIT_DENY_ARG_PREFIXES):
+            if _git_flag_dangerous(la):
                 security.audit("cmd_denied", program=program_key, verdict="flag", args=cmd)
                 raise SecurityError("cmd_not_allowed", "dangerous git flag not allowed", 403)
         # 破坏性操作：stash drop/clear、branch -D（数据丢失）
@@ -271,30 +290,39 @@ def tool_run_cmd(args: dict, _confirmed: bool = False) -> str:
             403,
         )
 
-    # findstr 的路径参数必须落在沙箱内（RFC §2.3）
+    # findstr 的路径参数必须落在沙箱内（P0-3：含相对路径与 ..\ 穿越）
     if program_key == "findstr":
-        from pathlib import PureWindowsPath
+        cwd_for_check = _pick_cwd()
         for a in rest[1:]:
-            if PureWindowsPath(a).is_absolute():
-                security.validate_path(a)   # 越界即抛 path_outside_sandbox
+            if a.startswith("/"):
+                continue
+            candidate = os.path.realpath(os.path.join(cwd_for_check, a))
+            if not security._within_roots(candidate):
+                raise SecurityError(
+                    "path_outside_sandbox",
+                    "findstr path is outside the allowed sandbox",
+                    403,
+                )
 
     if verdict == "confirm" and not _confirmed:
         security.audit("cmd_need_confirm", program=program_key, args=cmd)
         raise NeedsConfirm(cmd)
 
-    cwd = os.getcwd()
-    for r in config.SANDBOX_ROOTS:
-        if Path(r).is_dir():
-            cwd = str(r)
-            break
-    security.audit("cmd_exec", program=program, verdict=verdict, confirmed=_confirmed, args=cmd)
+    cwd = _pick_cwd()
+    security.audit("cmd_exec", program=program_key, verdict=verdict, confirmed=_confirmed, args=cmd)
     timeout = config.CMD_TIMEOUT_SECONDS
+    # P0-4/P1-1：阻断 git 向上发现父仓库（沙箱外读写）
+    env = os.environ.copy()
+    env["GIT_CEILING_DIRECTORIES"] = os.pathsep.join(
+        str(Path(r).parent) for r in config.SANDBOX_ROOTS
+    )
     try:
         proc = subprocess.Popen(          # shell=False —— 硬规则 1
             [exe, *rest],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             cwd=cwd,
+            env=env,
         )
         out_b, err_b = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
