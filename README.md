@@ -44,6 +44,7 @@ cd yuanbao-bridge
 ## 测试
 
 ```powershell
+npm install                                          # 首次：装 jsdom（仅测试用）
 .\venv\Scripts\python.exe -m pytest tests/ -q      # 服务端 191 项
 npm test                                            # 协议解析 14 项 + DOM 行为 11 项（jsdom）
 npm run build                                       # 重新构建油猴脚本
