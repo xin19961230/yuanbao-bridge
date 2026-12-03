@@ -183,7 +183,6 @@
     var el = findInput();
     if (!el) { ui('找不到输入框（选择器需适配）。', { autoHideMs: 6000 }); return false; }
     setInputValue(el, text);
-    setTimeout(function () { clickSend(el); }, 120);
     if (!manual) {
       state.loopCount += 1;
       if (state.loopCount > CFG.maxLoop) {
@@ -197,6 +196,12 @@
         return false;
       }
     }
+    // 自动发送期间置标记：手动发送检测器看到标记则不重置循环计数
+    state.autoSending = !manual;
+    setTimeout(function () {
+      clickSend(el);
+      state.autoSending = false;
+    }, 120);
     return true;
   }
 
@@ -292,7 +297,7 @@
     for (var i = nodes.length - 1; i >= 0; i--) {
       var el = nodes[i];
       if (state.processed.has(el)) { continue; }
-      var text = (el.innerText || '').trim();
+      var text = (el.innerText || el.textContent || '').trim();
       if (!text || text.indexOf(P.START) === -1) { continue; }
       // 只解析"助手侧"消息：跳过本方回填/注入（哨兵过滤 + 用户气泡启发式）
       if (text.indexOf('[[TOOL_RESULT]]') !== -1
@@ -336,11 +341,11 @@
   // 手动发送检测：重置循环计数（RFC §1.1 计数定义域）
   function armManualSendReset() {
     document.addEventListener('keydown', function (e) {
-      if (e.key === 'Enter' && !e.shiftKey) { state.loopCount = 0; }
+      if (e.key === 'Enter' && !e.shiftKey && !state.autoSending) { state.loopCount = 0; }
     }, true);
     document.addEventListener('click', function (e) {
       var btn = e.target && e.target.closest ? e.target.closest(CFG.selectors.sendButton) : null;
-      if (btn) { state.loopCount = 0; }
+      if (btn && !state.autoSending) { state.loopCount = 0; }
     }, true);
   }
 

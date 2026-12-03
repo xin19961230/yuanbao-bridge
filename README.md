@@ -44,9 +44,9 @@ cd yuanbao-bridge
 ## 测试
 
 ```powershell
-.\venv\Scripts\python.exe -m pytest tests/ -q      # 服务端 142 项
-node --test tests/parser.test.mjs                   # 协议解析 14 项
-node userscript/build.mjs                           # 重新构建油猴脚本
+.\venv\Scripts\python.exe -m pytest tests/ -q      # 服务端 163 项
+npm test                                            # 协议解析 14 项 + DOM 行为 8 项（jsdom）
+npm run build                                       # 重新构建油猴脚本
 ```
 
 ## 安全边界（务必阅读）

@@ -1,0 +1,14 @@
+{
+  "name": "yuanbao-bridge",
+  "version": "0.2.1",
+  "description": "让腾讯元宝网页版具备本地 agent 能力：元宝聊天框里一句话，模型通过 [[TOOL]] 标记调用本机受控工具（读写文件、执行白名单命令），结果自动回填对话。",
+  "private": true,
+  "scripts": {
+    "test": "node --test tests/parser.test.mjs tests/bridge.test.mjs",
+    "build": "node userscript/build.mjs"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "jsdom": "^31.0.1"
+  }
+}

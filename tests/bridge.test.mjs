@@ -1,0 +1,199 @@
+// 油猴脚本 DOM 行为测试（jsdom）——验证：只解析助手消息、结果回填、确认流程、循环上限
+// 用法：node --test tests/bridge.test.mjs
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { JSDOM } from 'jsdom';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const root = join(here, '..');
+const parserSrc = readFileSync(join(root, 'userscript/src/parser.js'), 'utf8');
+const bridgeSrc = readFileSync(join(root, 'userscript/src/bridge.js'), 'utf8');
+
+const HTML = `<!doctype html><html><body>
+  <div id="chat"></div>
+  <textarea></textarea>
+  <button class="send">发送</button>
+</body></html>`;
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function makeEnv({ responses, confirmResult = true, maxLoop = 8 } = {}) {
+  const dom = new JSDOM(HTML, {
+    url: 'https://yuanbao.tencent.com/chat',
+    pretendToBeVisual: true,
+    runScripts: 'outside-only',
+  });
+  const win = dom.window;
+  const store = new Map([
+    ['yb_token', 'TEST-TOKEN-0123456789abcdef'],
+    ['yb_cfg', {
+      completeQuietMs: 40,
+      autoSendDelayMs: 10,
+      autoInject: false,
+      selectors: {
+        chatRoot: '#chat', input: 'textarea', sendButton: 'button.send',
+        message: '.msg', userMessage: '.user',
+      },
+    }],
+  ]);
+  const execCalls = [];
+  win.GM_getValue = (k, d) => (store.has(k) ? store.get(k) : d);
+  win.GM_setValue = (k, v) => { store.set(k, v); };
+  win.GM_registerMenuCommand = () => {};
+  win.GM_xmlhttpRequest = (opts) => {
+    const req = {
+      method: opts.method, url: opts.url, headers: opts.headers,
+      data: opts.data ? JSON.parse(opts.data) : null,
+    };
+    if (req.url.endsWith('/exec')) { execCalls.push(req); }
+    setTimeout(() => {
+      if (req.url.endsWith('/config')) {
+        opts.onload({
+          status: 200,
+          responseText: JSON.stringify({
+            ok: true, sandbox_roots: ['C:/sandbox'],
+            max_loop_depth: maxLoop, cmd_timeout_ms: 120000,
+          }),
+        });
+      } else if (req.url.endsWith('/exec')) {
+        const resp = typeof responses === 'function'
+          ? responses(req.data)
+          : (responses && responses[req.data.tool]) || { ok: true, result: 'TOOL-OK' };
+        opts.onload({ status: 200, responseText: JSON.stringify(resp) });
+      } else if (req.url.endsWith('/loop-reset')) {
+        opts.onload({ status: 200, responseText: '{"ok":true}' });
+      } else {
+        opts.onload({ status: 200, responseText: '{"ok":true,"protocol_version":1}' });
+      }
+    }, 0);
+  };
+  win.prompt = () => null;
+  win.confirm = () => confirmResult;
+  Object.defineProperty(win.HTMLElement.prototype, 'offsetParent', {
+    get() { return this.ownerDocument.body; }, configurable: true,
+  });
+  win.__sent = [];
+  win.document.querySelector('button.send').addEventListener('click', () => {
+    const ta = win.document.querySelector('textarea');
+    win.__sent.push(ta.value);
+  });
+  return { dom, win, store, execCalls };
+}
+
+async function boot(env) {
+  env.win.eval(parserSrc);
+  env.win.eval(bridgeSrc);
+  await wait(60);   // DOMContentLoaded + /config 拉取
+}
+
+function appendMsg(env, cls, text) {
+  const el = env.win.document.createElement('div');
+  el.className = 'msg ' + cls;
+  el.textContent = text;
+  env.win.document.getElementById('chat').appendChild(el);
+  return el;
+}
+
+test('助手消息中的工具调用 → 执行 + 结果回填 + 自动发送', async () => {
+  const env = makeEnv();
+  await boot(env);
+  appendMsg(env, 'assistant', '[[TOOL]] list_dir {"path": "C:/sandbox"} [[/TOOL]]');
+  await wait(500);
+  assert.equal(env.execCalls.length, 1);
+  assert.equal(env.execCalls[0].data.tool, 'list_dir');
+  assert.equal(env.execCalls[0].headers['X-Bridge-Token'], 'TEST-TOKEN-0123456789abcdef');
+  assert.equal(env.execCalls[0].data.session_id.startsWith('yb-'), true);
+  assert.equal(env.win.__sent.length, 1);
+  assert.match(env.win.__sent[0], /\[\[TOOL_RESULT\]\]/);
+  assert.match(env.win.__sent[0], /TOOL-OK/);
+  env.dom.window.close();
+});
+
+test('用户气泡中的 [[TOOL]] 不执行（自注入防护）', async () => {
+  const env = makeEnv();
+  await boot(env);
+  appendMsg(env, 'user', '[[TOOL]] list_dir {"path": "C:/sandbox"} [[/TOOL]]');
+  await wait(400);
+  assert.equal(env.execCalls.length, 0);
+  env.dom.window.close();
+});
+
+test('含消毒哨兵 ⟦ 的消息被跳过', async () => {
+  const env = makeEnv();
+  await boot(env);
+  appendMsg(env, 'assistant', '⟦TOOL⟧ [[TOOL]] list_dir {"path": "C:/sandbox"} [[/TOOL]]');
+  await wait(400);
+  assert.equal(env.execCalls.length, 0);
+  env.dom.window.close();
+});
+
+test('需要确认：点确定 → 带 token 重放并成功回填', async () => {
+  const env = makeEnv({
+    confirmResult: true,
+    responses: (data) => (data.confirm_token
+      ? { ok: true, result: 'CONFIRMED-OK' }
+      : { ok: false, need_confirm: true, confirm_question: '确认执行？', confirm_token: 'TOK-1' }),
+  });
+  await boot(env);
+  appendMsg(env, 'assistant', '[[TOOL]] run_cmd {"cmd": "git push"} [[/TOOL]]');
+  await wait(500);
+  assert.equal(env.execCalls.length, 2);
+  assert.equal(env.execCalls[1].data.confirm_token, 'TOK-1');
+  assert.match(env.win.__sent[0], /CONFIRMED-OK/);
+  env.dom.window.close();
+});
+
+test('需要确认：点取消 → 回填拒绝信息，不重放', async () => {
+  const env = makeEnv({
+    confirmResult: false,
+    responses: () => ({ ok: false, need_confirm: true, confirm_question: '确认执行？', confirm_token: 'TOK-2' }),
+  });
+  await boot(env);
+  appendMsg(env, 'assistant', '[[TOOL]] run_cmd {"cmd": "git push"} [[/TOOL]]');
+  await wait(500);
+  assert.equal(env.execCalls.length, 1);
+  assert.match(env.win.__sent[0], /用户拒绝执行/);
+  env.dom.window.close();
+});
+
+test('工具失败 → 回填 [error] 内容', async () => {
+  const env = makeEnv({ responses: { read_file: { ok: false, error: '[not_found] file not found' } } });
+  await boot(env);
+  appendMsg(env, 'assistant', '[[TOOL]] read_file {"path": "C:/sandbox/no.txt"} [[/TOOL]]');
+  await wait(500);
+  assert.match(env.win.__sent[0], /\[error\].*not_found/);
+  env.dom.window.close();
+});
+
+test('循环上限：超过 maxLoop 后硬停并显示"继续"', async () => {
+  const env = makeEnv({ maxLoop: 1 });
+  await boot(env);
+  appendMsg(env, 'assistant', '[[TOOL]] list_dir {"path": "C:/sandbox"} [[/TOOL]]');
+  await wait(450);
+  assert.equal(env.win.__sent.length, 1);
+  // 第二轮助手消息 → 计数超限，不再自动发送
+  appendMsg(env, 'assistant', '[[TOOL]] list_dir {"path": "C:/sandbox"} [[/TOOL]]');
+  await wait(450);
+  assert.equal(env.execCalls.length, 2);
+  assert.equal(env.win.__sent.length, 1);   // 未发送
+  const panel = env.win.document.getElementById('yb-panel');
+  assert.match(panel.textContent, /循环上限/);
+  env.dom.window.close();
+});
+
+test('本地服务不可达 → 回填桥接错误', async () => {
+  const env = makeEnv();
+  await boot(env);
+  // 服务端全部返回 403 token_invalid
+  env.win.GM_xmlhttpRequest = (opts) => {
+    setTimeout(() => opts.onload({ status: 403, responseText: '{"ok":false,"code":"token_invalid","error":"bad"}' }), 0);
+  };
+  appendMsg(env, 'assistant', '[[TOOL]] list_dir {"path": "C:/sandbox"} [[/TOOL]]');
+  await wait(500);
+  const panel = env.win.document.getElementById('yb-panel');
+  assert.match(panel.textContent, /桥接错误|token_invalid/);
+  env.dom.window.close();
+});
