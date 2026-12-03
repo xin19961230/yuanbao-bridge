@@ -106,7 +106,7 @@ async def exec_tool(request: Request) -> JSONResponse:
     tool = body.get("tool")
     args = body.get("args", {})
     confirm_token = body.get("confirm_token")
-    session_id = str(body.get("session_id", "default"))
+    session_id = str(body.get("session_id", "default"))[:128]
 
     if tool not in TOOLS:
         return _err(
@@ -116,6 +116,8 @@ async def exec_tool(request: Request) -> JSONResponse:
         )
     if not isinstance(args, dict):
         return _err("invalid_args", "args must be a JSON object", 400)
+    if confirm_token is not None and not isinstance(confirm_token, str):
+        return _err("invalid_args", "confirm_token must be a string", 400)
 
     try:
         security.check_loop_breaker(session_id)

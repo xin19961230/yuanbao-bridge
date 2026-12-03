@@ -81,6 +81,14 @@ def test_config_returns_roots(client, auth, sandbox):
 # 协议与业务错误
 # ===========================================================================
 
+def test_confirm_token_wrong_type_400(client, auth):
+    r = client.post("/exec", headers=auth, json={
+        "tool": "run_cmd", "args": {"cmd": "git push"}, "confirm_token": {"a": 1},
+    })
+    assert r.status_code == 400
+    assert r.json()["code"] == "invalid_args"
+
+
 def test_body_too_large_413(client, auth):
     big = "x" * (config.MAX_REQUEST_BYTES + 1024)
     r = client.post("/exec", headers=auth, json={"tool": "write_file", "args": {"path": "x", "content": big}})
