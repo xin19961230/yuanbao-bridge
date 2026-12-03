@@ -281,7 +281,6 @@ def tool_run_cmd(args: dict, _confirmed: bool = False) -> str:
                 if a in config.GIT_BRANCH_FORCE_DELETE:
                     security.audit("cmd_denied", program=program_key, verdict="destructive", args=cmd)
                     raise SecurityError("cmd_not_allowed", "force branch delete not allowed", 403)
-
     if verdict == "deny":
         security.audit("cmd_denied", program=program_key, verdict=verdict, args=cmd)
         raise SecurityError(

@@ -115,7 +115,7 @@ WHERE_DENY_ARG_PREFIXES = ("/r",)
 
 # git 破坏性操作（数据丢失）→ 拒
 GIT_DESTRUCTIVE_STASH = ("drop", "clear")     # git stash drop/clear
-GIT_BRANCH_FORCE_DELETE = ("-D",)             # git branch -D
+GIT_BRANCH_FORCE_DELETE = ("-D", "-f", "--force")   # git branch 强制删除等价形式
 
 # ---------------------------------------------------------------------------
 # ReAct 循环熔断（服务端侧，独立于脚本侧计数）

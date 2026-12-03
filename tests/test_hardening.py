@@ -77,6 +77,8 @@ class TestGitDestructive:
         "git stash drop",
         "git stash clear",
         "git branch -D feature",
+        "git branch -d --force feature",   # -d --force 等价 -D
+        "git branch -d -f feature",
     ])
     def test_destructive_denied(self, cmd):
         with pytest.raises(security.SecurityError) as ei:
