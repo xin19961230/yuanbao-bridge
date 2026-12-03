@@ -37,6 +37,20 @@ class TestGitDangerousFlags:
         assert "exit" in out   # 无仓库 → 非零退出，但引擎放行
 
 
+class TestWhereRecursion:
+    def test_where_recursive_denied(self):
+        if not shutil.which("where"):
+            pytest.skip("where not installed")
+        with pytest.raises(security.SecurityError):
+            tools.tool_run_cmd({"cmd": "where /r C:\\Windows *.ini"})
+
+    def test_where_plain_ok(self):
+        if not shutil.which("where"):
+            pytest.skip("where not installed")
+        out = tools.tool_run_cmd({"cmd": "where git"})
+        assert "exit" in out
+
+
 class TestGitDirProtection:
     def test_write_into_git_hooks_rejected(self, sandbox):
         """write→run 绕过确认的堵口：.git/hooks 不可写。"""

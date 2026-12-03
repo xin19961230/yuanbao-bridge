@@ -163,6 +163,10 @@ def _classify(program: str, rest: list[str]) -> str:
                 la = a.lower()
                 if la.startswith(("/f:", "/g:", "@")):
                     return "deny"
+        else:  # where
+            for a in rest:
+                if a.lower().startswith(config.WHERE_DENY_ARG_PREFIXES):
+                    return "deny"
         return "auto"
 
     fa = (rest[0] if rest else "").lower()
