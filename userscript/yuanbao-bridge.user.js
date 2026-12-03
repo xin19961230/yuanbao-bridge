@@ -544,6 +544,14 @@
         ui('服务在线 · 协议 v' + h.protocol_version);
       }).catch(function (e) { ui('服务不可达: ' + e.message); });
     });
+    GM_registerMenuCommand('调试：打印候选元素', function () {
+      ['chatRoot', 'message', 'input', 'sendButton'].forEach(function (k) {
+        var els = document.querySelectorAll(CFG.selectors[k]);
+        console.log('[YB] selector:', k, '=>', CFG.selectors[k], '| count:', els.length,
+          '| last:', Array.prototype.slice.call(els).slice(-5));
+      });
+      ui('候选元素已输出到控制台（F12），用于校准 selectors。', { autoHideMs: 6000 });
+    });
   }
 
   function start() {
