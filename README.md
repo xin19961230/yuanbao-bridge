@@ -65,6 +65,8 @@ powershell -ExecutionPolicy Bypass -File scripts\verify.ps1   # 一键全量验�
 
 - [RFC.md](RFC.md) — 完整技术设计与复审处置记录
 - [docs/INSTALL.md](docs/INSTALL.md) — 安装、配置、排障
+- [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md) — M3 人工验收清单（含提示注入实测）
+- [docs/ROADMAP.md](docs/ROADMAP.md) — v2+ 增强项
 
 ## 状态
 

@@ -76,7 +76,17 @@ Token:  已生成/复用于 C:\Users\wumingxin\.yuanbao-bridge\token
 ## 常见问题
 
 **Q: 浮层显示"找不到输入框"**
-元宝 DOM 改版。编辑 `userscript/src/bridge.js` 顶部 `DEFAULTS.selectors`（`input` / `sendButton` / `message`），重新 `node userscript/build.mjs` 并更新脚本。
+元宝 DOM 改版。先点油猴菜单 **"调试：打印候选元素"**，F12 控制台查看各选择器命中数；随后在元宝页面控制台执行（示例）：
+
+```js
+GM_setValue('yb_cfg', { selectors: {
+  assistantMessage: '[class*="markdown"]',   // 助手气泡的真实 class 片段
+  input: 'textarea',
+  sendButton: 'button[type="submit"]'
+} });
+```
+
+刷新页面生效；详细选择器在 `userscript/src/bridge.js` 的 `DEFAULTS.selectors`（改源码需 `npm run build` 重装脚本）。
 
 **Q: Token 无效 / 每次都被拒**
 服务端重启不会换 Token；确认真实值：`type %USERPROFILE%\.yuanbao-bridge\token`。重新在菜单里粘贴。
