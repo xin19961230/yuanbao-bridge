@@ -1,0 +1,6 @@
+# 开发/测试依赖（含运行时）
+-r server/requirements.txt
+
+pytest==9.2.0
+pytest-cov==7.1.0
+httpx==0.29.0
