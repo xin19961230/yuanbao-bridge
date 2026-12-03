@@ -118,6 +118,8 @@ def tool_write_file(args: dict) -> str:
         raise ToolError("invalid_args", "refusing to overwrite a sandbox root")
     if security.is_trash_path(p):
         raise ToolError("invalid_args", "refusing to write inside the backup area")
+    if p.exists() and p.is_dir():
+        raise ToolError("is_dir", "path is an existing directory")
     backup = _trash_backup(p)
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
