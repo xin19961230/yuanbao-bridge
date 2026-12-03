@@ -108,6 +108,7 @@ GIT_DENY_ARG_PREFIXES = (
     "--no-index",     # P0-4：读沙箱外任意文件（含 token 文件）
     "--exec",         # push 的任意执行面
     "--file",         # commit --file 可读沙箱外文件为提交信息
+    "--edit-description",   # 调起编辑器（交互挂起）
 )
 
 # findstr 的危险开关：/f: /g: 从文件读列表；/d: 目录搜索；/s 递归（跟随 junction/symlink 出沙箱）

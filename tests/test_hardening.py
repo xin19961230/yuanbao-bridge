@@ -33,6 +33,7 @@ class TestGitDangerousFlags:
         "git diff --outputfile=x",                # opt.startswith(deny) 分支
         "git commit -F C:\\outside\\msg.txt",      # 终验 P2：-F 读沙箱外文件
         "git commit --file=C:\\outside\\msg.txt",
+        "git branch --edit-description",           # 编辑器交互挂起
     ])
     def test_dangerous_flag_denied(self, cmd):
         with pytest.raises(security.SecurityError) as ei:

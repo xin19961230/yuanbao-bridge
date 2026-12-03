@@ -332,6 +332,8 @@ def tool_run_cmd(args: dict, _confirmed: bool = False) -> str:
     env["GIT_CEILING_DIRECTORIES"] = os.pathsep.join(
         str(Path(r).parent) for r in config.SANDBOX_ROOTS
     )
+    env["GIT_EDITOR"] = "true"   # 交互编辑器快速失败，避免挂起到超时
+    env["GIT_PAGER"] = "cat"     # 禁用分页器
     try:
         proc = subprocess.Popen(          # shell=False —— 硬规则 1
             [exe, *rest],
