@@ -57,8 +57,10 @@
     started: false,
     autoSending: false,
     incompleteSince: new WeakMap(),
-    watchdogTimer: null
+    watchdogTimer: null,
+    recentExec: new Map()   // 执行签名 → 时间戳（防虚拟列表重渲染导致重复执行）
   };
+  var EXEC_DEDUPE_MS = 30000;
 
   // ---------------------------------------------------------------------
   // 浮层面板
@@ -271,9 +273,25 @@
     setTimeout(function () { sendMessage(text, false); }, CFG.autoSendDelayMs);
   }
 
+  function execSignature(tool, args, text) {
+    try { return tool + '|' + JSON.stringify(args); }
+    catch (e) { return tool + '|' + String(text).slice(0, 300); }
+  }
+
   function handleAssistantMessage(el, text) {
     var parsed = P.parseToolCall(text);
     if (parsed.kind === 'tool') {
+      // 去重：同一调用 30s 内只执行一次（虚拟列表重建元素时会重扫）
+      var now = Date.now();
+      state.recentExec.forEach(function (ts, k) {
+        if (now - ts > EXEC_DEDUPE_MS) { state.recentExec.delete(k); }
+      });
+      var sig = execSignature(parsed.tool, parsed.args || {}, text);
+      var last = state.recentExec.get(sig);
+      if (last && now - last < EXEC_DEDUPE_MS) {
+        return true;   // 重复渲染的同一调用，静默跳过
+      }
+      state.recentExec.set(sig, now);
       ui('调用工具: ' + parsed.tool);
       state.busy = true;   // P1-7：执行期间串行化
       execTool(parsed.tool, parsed.args || {}).then(function (resp) {

@@ -186,6 +186,19 @@ test('需要确认：点取消 → 回填拒绝信息，不重放', async () => 
   env.dom.window.close();
 });
 
+test('执行去重：同一调用重渲染成新元素不重复执行（30s 窗口）', async () => {
+  const env = makeEnv();
+  await boot(env);
+  appendMsg(env, 'assistant', '[[TOOL]] list_dir {"path": "C:/sandbox"} [[/TOOL]]');
+  await wait(450);
+  assert.equal(env.execCalls.length, 1);
+  // 模拟虚拟列表重建：新 DOM 元素、相同内容
+  appendMsg(env, 'assistant', '[[TOOL]] list_dir {"path": "C:/sandbox"} [[/TOOL]]');
+  await wait(450);
+  assert.equal(env.execCalls.length, 1);   // 去重生效
+  env.dom.window.close();
+});
+
 test('确认流程递归上限：服务端反复要确认 → 3 次后中止', async () => {
   const env = makeEnv({
     confirmResult: true,
