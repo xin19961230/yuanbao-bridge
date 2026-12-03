@@ -231,6 +231,17 @@ def tool_run_cmd(args: dict, _confirmed: bool = False) -> str:
     exe = _resolve_program(program)
     verdict = _classify(program_key, rest)
 
+    # git 危险 flag 面（任意参数位置；-c/--upload-pack/--output 等）
+    if program_key == "git":
+        for a in rest:
+            la = a.lower()
+            if la in config.GIT_DENY_ARG_EXACT:
+                security.audit("cmd_denied", program=program_key, verdict="flag", args=cmd)
+                raise SecurityError("cmd_not_allowed", "dangerous git flag not allowed", 403)
+            if la.startswith(config.GIT_DENY_ARG_PREFIXES):
+                security.audit("cmd_denied", program=program_key, verdict="flag", args=cmd)
+                raise SecurityError("cmd_not_allowed", "dangerous git flag not allowed", 403)
+
     if verdict == "deny":
         security.audit("cmd_denied", program=program_key, verdict=verdict, args=cmd)
         raise SecurityError(

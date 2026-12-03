@@ -93,6 +93,14 @@ CMD_PATTERNS: dict[str, dict[str, tuple[str, ...]]] = {
 # python/node 执行脚本：脚本绝对路径必须落在沙箱内（validate_path）
 SCRIPT_RUNNERS = ("python", "node")
 
+# git 危险 flag（出现在任意参数位置都硬拒；RFC §2.3 flag 面加固）
+GIT_DENY_ARG_EXACT = ("-c",)
+GIT_DENY_ARG_PREFIXES = (
+    "--upload-pack", "--receive-pack", "--exec-path", "--output",
+    "--ext-diff", "--textconv", "--config-env", "--git-dir", "--work-tree",
+    "--namespace", "--no-pager=", "--pager=",
+)
+
 # ---------------------------------------------------------------------------
 # ReAct 循环熔断（服务端侧，独立于脚本侧计数）
 # ---------------------------------------------------------------------------

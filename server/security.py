@@ -61,6 +61,10 @@ def _preflight(raw: str) -> None:
     stem = final.split(".")[0].upper()
     if stem in config.NTFS_RESERVED:
         raise SecurityError("invalid_path", "path form not allowed", 403)
+    # 6. .git 目录保护：hooks/config 可被植入执行，文件工具一律不可触达
+    for part in re.split(r"[\\/]+", raw):
+        if part.lower() == ".git":
+            raise SecurityError("invalid_path", "path form not allowed", 403)
 
 
 def _within_roots(resolved: str) -> bool:
