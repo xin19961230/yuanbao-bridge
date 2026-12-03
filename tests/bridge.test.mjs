@@ -186,6 +186,19 @@ test('需要确认：点取消 → 回填拒绝信息，不重放', async () => 
   env.dom.window.close();
 });
 
+test('确认流程递归上限：服务端反复要确认 → 3 次后中止', async () => {
+  const env = makeEnv({
+    confirmResult: true,
+    responses: () => ({ ok: false, need_confirm: true, confirm_question: '确认？', confirm_token: 'T' }),
+  });
+  await boot(env);
+  appendMsg(env, 'assistant', '[[TOOL]] run_cmd {"cmd": "git push"} [[/TOOL]]');
+  await wait(600);
+  assert.equal(env.execCalls.length, 3);   // 初始 + 2 次确认重试
+  assert.match(env.win.__sent[0], /重试次数超限/);
+  env.dom.window.close();
+});
+
 test('工具失败 → 回填 [error] 内容', async () => {
   const env = makeEnv({ responses: { read_file: { ok: false, error: '[not_found] file not found' } } });
   await boot(env);

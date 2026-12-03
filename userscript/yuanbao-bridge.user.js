@@ -388,7 +388,8 @@
   // ---------------------------------------------------------------------
   // 工具调用处理（confirm → exec → 回填）
   // ---------------------------------------------------------------------
-  function execTool(tool, args, confirmToken) {
+  function execTool(tool, args, confirmToken, depth) {
+    depth = depth || 0;
     return request('POST', '/exec', {
       tool: tool,
       args: args,
@@ -396,9 +397,12 @@
       session_id: SESSION_ID
     }).then(function (resp) {
       if (resp && resp.need_confirm) {
+        if (depth >= 2) {
+          return { ok: false, error: '确认重试次数超限，已中止' };
+        }
         var yes = window.confirm(resp.confirm_question || '确认执行该命令？');
         if (!yes) { return { ok: false, error: '用户拒绝执行' }; }
-        return execTool(tool, args, resp.confirm_token);
+        return execTool(tool, args, resp.confirm_token, depth + 1);
       }
       return resp;
     });

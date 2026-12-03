@@ -462,5 +462,6 @@ v1 复审已完成的攻击面（勿重复）：run_cmd 三层防御绕过（已
 | A7 | 看门狗/90s 硬超时仅纸面 | 客户端实现：不完整标记超时（hardTimeoutMs）→ 丢弃 + 浮层告警 ✅（P1-3） |
 | A8 | 助手消息判定用排除法，可能执行用户粘贴内容 | 新增 `assistantMessage` 正向选择器（配置后必须命中）；移除过宽 `[class*="self"]` ✅（P1-4） |
 | A9 | Token 对同用户进程可读（RFC 措辞失实）；审计可换行注入；busy 未置位 | §3.1 如实改写；审计字段转义 + 记录成功目标；执行期 `busy=true` 串行化 ✅（P1-5/6/7） |
+| A10 | confirm token 跨 session 复用 | args_hash 绑定 `tool::session_id`；跨会话重放 403 ✅（P2） |
 
 *END OF RFC v2*
