@@ -199,6 +199,21 @@ test('执行去重：同一调用重渲染成新元素不重复执行（30s 窗�
   env.dom.window.close();
 });
 
+test('手动发送后去重表清空：同一调用可再次执行', async () => {
+  const env = makeEnv();
+  await boot(env);
+  appendMsg(env, 'assistant', '[[TOOL]] list_dir {"path": "C:/sandbox"} [[/TOOL]]');
+  await wait(450);
+  assert.equal(env.execCalls.length, 1);
+  // 用户手动点发送（模拟再次提问）
+  env.win.document.querySelector('button.send').click();
+  await wait(50);
+  appendMsg(env, 'assistant', '[[TOOL]] list_dir {"path": "C:/sandbox"} [[/TOOL]]');
+  await wait(450);
+  assert.equal(env.execCalls.length, 2);   // 手动后允许重复
+  env.dom.window.close();
+});
+
 test('确认流程递归上限：服务端反复要确认 → 3 次后中止', async () => {
   const env = makeEnv({
     confirmResult: true,

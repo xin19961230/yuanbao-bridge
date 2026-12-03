@@ -391,14 +391,18 @@
     mo.observe(root, { childList: true, subtree: true, characterData: true });
   }
 
-  // 手动发送检测：重置循环计数（RFC §1.1 计数定义域）
+  // 手动发送检测：重置循环计数与去重表（RFC §1.1 计数定义域）
   function armManualSendReset() {
+    function onManualSend() {
+      state.loopCount = 0;
+      state.recentExec.clear();   // 用户主动要求时可重复执行同一调用
+    }
     document.addEventListener('keydown', function (e) {
-      if (e.key === 'Enter' && !e.shiftKey && !state.autoSending) { state.loopCount = 0; }
+      if (e.key === 'Enter' && !e.shiftKey && !state.autoSending) { onManualSend(); }
     }, true);
     document.addEventListener('click', function (e) {
       var btn = e.target && e.target.closest ? e.target.closest(CFG.selectors.sendButton) : null;
-      if (btn && !state.autoSending) { state.loopCount = 0; }
+      if (btn && !state.autoSending) { onManualSend(); }
     }, true);
   }
 
