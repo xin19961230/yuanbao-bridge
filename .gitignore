@@ -12,3 +12,4 @@ sandbox/
 .coverage
 htmlcov/
 .smoke-findstr.json
+.venv-check/
