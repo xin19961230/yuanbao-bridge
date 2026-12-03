@@ -77,6 +77,21 @@ def test_ensure_token_regenerates_short_file(monkeypatch, tmp_path):
     assert tok_file.read_text(encoding="utf-8").strip() == tok
 
 
+def test_write_file_too_large(sandbox, monkeypatch):
+    monkeypatch.setattr(config, "WRITE_MAX_BYTES", 10)
+    with pytest.raises(ToolError) as ei:
+        tools.tool_write_file({"path": str(sandbox / "big.txt"), "content": "x" * 100})
+    assert ei.value.code == "too_large"
+
+
+def test_list_dir_truncation(sandbox, monkeypatch):
+    monkeypatch.setattr(config, "LIST_MAX_ENTRIES", 3)
+    for i in range(6):
+        (sandbox / f"f{i}.txt").write_text("x", encoding="utf-8")
+    out = tools.tool_list_dir({"path": str(sandbox)})
+    assert "3 more entries truncated" in out
+
+
 def test_write_file_to_existing_dir_is_clean_error(sandbox):
     """写目标是一个已存在的目录 → 应为业务错误（is_dir），而非 500。"""
     d = sandbox / "adir"

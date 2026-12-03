@@ -84,6 +84,10 @@ def tool_list_dir(args: dict) -> str:
             lines.append(f"{'DIR ' if c.is_dir() else 'FILE'} {st.st_size:>10} {c.name}")
         except OSError:
             lines.append(f"????          {c.name} (stat failed)")
+    if len(lines) > config.LIST_MAX_ENTRIES:
+        total = len(lines)
+        lines = lines[: config.LIST_MAX_ENTRIES]
+        lines.append(f"[...{total - config.LIST_MAX_ENTRIES} more entries truncated...]")
     return "\n".join(lines) if lines else "(empty directory)"
 
 
@@ -113,6 +117,8 @@ def tool_write_file(args: dict) -> str:
     content = args.get("content")
     if not isinstance(content, str):
         raise ToolError("invalid_args", "content must be a string")
+    if len(content.encode("utf-8")) > config.WRITE_MAX_BYTES:
+        raise ToolError("too_large", f"content exceeds write limit ({config.WRITE_MAX_BYTES} bytes)")
     p = security.validate_path_for_create(args.get("path", ""))
     if security.is_sandbox_root(p):
         raise ToolError("invalid_args", "refusing to overwrite a sandbox root")

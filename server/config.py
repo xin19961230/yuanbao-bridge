@@ -31,6 +31,8 @@ SANDBOX_ROOTS: list[Path] = [Path(r).resolve() for r in _raw_roots.split(";") if
 
 TRASH_DIR_NAME = ".trash"
 READ_MAX_BYTES = 1 * 1024 * 1024
+WRITE_MAX_BYTES = 2 * 1024 * 1024      # 单次写入上限（防意外巨量内容）
+LIST_MAX_ENTRIES = 500                  # list_dir 最大条目数（防大目录撑爆结果）
 RESULT_MAX_BYTES = 32 * 1024
 BINARY_HEX_PREVIEW = 64          # 二进制文件前 64 字节 hex 摘要（P2-4）
 
