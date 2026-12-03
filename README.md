@@ -52,11 +52,12 @@ powershell -ExecutionPolicy Bypass -File scripts\verify.ps1   # 一键全量验�
 
 ## 安全边界（务必阅读）
 
-- `run_cmd` **不是 shell**：只执行模式表内命令（git 只读操作、python/node 跑**沙箱内脚本**、findstr/where 等），`-c`/`-m`/`config`/`install` 等执行向量硬拒
+- `run_cmd` **不是 shell**：只执行模式表内命令；**git 写/网络操作（fetch/add/commit/stash/push/pull/reset）全部需确认**（完整命令弹窗可见）
 - `python`/`node` 运行脚本**每次弹确认**——"写脚本再运行"本身等价于任意代码执行，确认是唯一闸门
 - 文件操作仅限沙箱目录；覆盖自动备份到 `.trash/`；无删除工具
-- **文件工具不可触达 `.git` 目录**（防 hooks 植入绕过确认；`git` 命令本身在沙箱内仓库正常可用）
-- 所有被拒请求与执行都写审计日志（沙箱外）
+- **文件工具不可触达 `.git` 目录**（防 hooks 植入绕过确认；`git` 命令本身在沙箱内仓库正常可用）；`GIT_CEILING_DIRECTORIES` 阻止 git 向上发现沙箱外父仓库
+- Bridge Token 挡的是**跨源网页 / DNS rebinding / 局域网**调用；它**不防同用户本机进程**（能读 token 文件的进程本就有执行能力）
+- 所有被拒请求与执行都写审计日志（沙箱外，字段转义防伪造）
 - **单用户单机使用**：不要把 8765 端口暴露到局域网
 
 ## 文档

@@ -4,6 +4,7 @@
 - **日期**: 2026-12-03
 - **复审记录**: rfc-reviewer 独立对抗性复审，3×P0 + 9×P1 + 6×P2，全部处置见 §9
 - **v2.1 补记（2026-12-04，实现期自查）**: git 危险 flag 任意位置扫描、`.git` 目录保护、`where /r` 拒绝、git 破坏性操作拒绝、客户端仅解析助手消息、jsdom 行为测试 8 项（含循环计数重置 bug 修复）
+- **v2.2 补记（2026-12-04，实现层对抗审计后）**: 修复 4×P0（git 长选项缩写、8.3 短名绕过 .git 保护、findstr 相对路径穿越、--no-index 读沙箱外）+ 5×P1；`fetch/add/commit/stash` 降确认档；`GIT_CEILING_DIRECTORIES` 阻断父仓库发现；详见 §9 A1–A9
 - **v2 变更摘要**: run_cmd 改 argv 结构白名单引擎（P0-1）；Origin 校验废除、改 Bridge Token + Host 校验（P0-2）；路径校验 recipe 写死 + 测试矩阵（P0-3）；P1 全部纳入；P2 采纳 6 项中 5 项（P2-6 文档硬字全部修复）
 
 ---
@@ -170,7 +171,7 @@
 
 | 程序 | 自动允许 | 需浏览器确认 | 硬拒（即使带确认也不行） |
 |---|---|---|---|
-| git | `status log diff show branch add commit stash fetch --version --help`（含各自常规 flag） | `push` `pull` `reset` | `-c`、`config`（alias 注入向量）、`--upload-pack`、`--receive-pack`、表外子命令 |
+| git | `status log diff show branch --version --help`（只读子集） | `push pull reset fetch add commit stash` | `-c`、`config`、`--upload-pack`、`--receive-pack`、`--no-index`、`--exec` 及缩写形式、表外子命令 |
 | python | `--version -V -h --help` | `<沙箱内脚本> [args]`——**每次执行必确认**（模型可能刚用 write_file 写了它：沙箱内写+白名单跑=任意执行，确认是唯一闸门） | `-c` `-m` `-i` `-`（stdin）、首参以 `-` 开头的其他形态 |
 | node | `--version -v -h` | `<沙箱内脚本.js> [args]`——必确认 | `-e -p --eval -i -r --inspect`、表外形态 |
 | pip | `list show freeze --version -V --help` | （无） | `install uninstall download wheel` 及一切表外（供应链执行） |
@@ -221,7 +222,7 @@
 |---|---|---|
 | 提示注入 → 执行（核心威胁） | 文件/网页内容藏 `[[TOOL]] run_cmd` 恶意指令 | 真正闸门 = **argv 模式表**（§2.3：-c/-m/config/install 等执行向量硬拒）+ **python/node 脚本执行必确认**（write→run 链唯一闸门）+ 结果消毒（§2.1）+ 循环上限。字符串层黑名单仅纵深防御 |
 | 提示注入 → 复述（P1-5） | 模型在自己回复里复述注入的标记——字面合法的助手消息 | 结果消毒掐断"字面复制"主路径；复述构造的新命令仍受模式表约束；确认档兜底 |
-| 本机恶意进程直连 /exec | 无 Origin 头概念，绕过任何 Origin 校验 | **Bridge Token**（共享密钥，进程拿不到）+ 回环绑定 |
+| 本机恶意进程直连 /exec | 无 Origin 头概念，绕过任何 Origin 校验 | **Bridge Token**（共享密钥）+ 回环绑定。**边界声明**：Token 文件对同用户本机进程可读——Token 的真实作用是挡"无本地读权限"的攻击者（跨源网页、DNS rebinding、局域网），**不覆盖同用户本机进程**（该进程本就能执行任意命令，不构成额外提权） |
 | DNS rebinding | 恶意域名解析到 127.0.0.1，同源请求打 /exec | **Host 头校验**（仅 127.0.0.1:8765 / localhost:8765）+ Token |
 | 工具描述投毒 | 系统提示词被污染 | 提示词由脚本固定模板 + /config 渲染，不读取任何本地文件内容生成 |
 | 误删/误覆盖 | 模型幻觉、路径算错 | .trash 备份 + 无删除工具 + fsync 顺序 + .trash 禁写 |
@@ -368,7 +369,7 @@ yuanbao-bridge/
 | # | 问题 | 裁定 | 理由 |
 |---|---|---|---|
 | 盲区1 | run_cmd 真实用途清单 | §2.3 模式表（git 只读+确认档、python/node 沙箱脚本必确认、pip 只读查询、findstr/where 只读） | 从"写脚本→跑→看结果"核心用例反推；npm/npx 供应链执行整体移除 |
-| 盲区2 | 沙箱默认目录 | 默认项目内 ./sandbox；`YB_SANDBOX_ROOTS` 环境变量配真实工作目录（逗号分隔多根）；系统提示词渲染真实根 | 403-弹窗-扩目录 UI 留 v2；配置文件方案零交互成本、可审计 |
+| 盲区2 | 沙箱默认目录 | 默认项目内 ./sandbox；`YB_SANDBOX_ROOTS` 环境变量配真实工作目录（**分号 `;` 分隔多根**，Windows PATH 分隔符）；系统提示词渲染真实根 | 403-弹窗-扩目录 UI 留 v2；配置文件方案零交互成本、可审计 |
 | 盲区3 | 元宝自动发送风控 | 注入间隔可配置（默认 1.2s）+ 触发异常时降级"手动点击发送"浮层 | 无法无人值守实测风控；降级路径保证不 brick |
 | 盲区4 | write→run 是否预期用例 | 是；python/node 跑脚本**每次确认** | 核心价值用例，确认摩擦可接受（复审同结论） |
 | 盲区5 | 元宝上下文深度余量 | 深度 8 + 结果截断 32KB，均进 /config 可调 | 保守起步，实测后调参 |
@@ -452,5 +453,14 @@ v1 复审已完成的攻击面（勿重复）：run_cmd 三层防御绕过（已
 | H4 | `git stash drop/clear`、`branch -D` 数据丢失 | §2.3 规则 7 拒绝 ✅（v2.1 自查） |
 | H5 | 用户粘贴含 `[[TOOL]]` 的文本被当调用执行 | 客户端仅解析助手侧：哨兵过滤 + user 气泡启发式 ✅（v2.1 自查） |
 | H6 | 脚本自身点击发送触发"手动重置"，循环计数永不清零不增长 | `autoSending` 标记区分自动/手动 ✅（jsdom 测试发现并修复） |
+| A1 | git 长选项缩写绕过（`--upl` / `--upload-pa`）→ 无确认执行 | §2.3 危险 flag 改双向前缀闭合判定（len≥4 前缀即拒） ✅（实现审计 P0-1） |
+| A2 | 8.3 短名 `GIT~1` 绕过 `.git` 保护 → 写 hooks → commit 执行 | `validate_path` 对 **realpath 结果**再做 `.git` 组件判黑；create 父链同样 ✅（P0-2） |
+| A3 | findstr 相对路径 `..\..\` 读沙箱外 | findstr 全部非开关参数按 cwd 解析后 `_within_roots` 校验；`/d:` 加入拒绝 ✅（P0-3） |
+| A4 | `git --no-index` 读任意文件（含 Token 文件）；git 向上发现父仓库 | `--no-index`/`--exec` 入危险项；Popen 注入 `GIT_CEILING_DIRECTORIES`（=沙箱根父目录） ✅（P0-4/P1-1） |
+| A5 | git 写操作（fetch/add/commit/stash）改动沙箱外父仓库 | 全部降为 **confirm 档**（完整命令可见） ✅（P1-1） |
+| A6 | `/health` 未做 Host 校验 | health 端点补 Host 校验（403） ✅（P1-2） |
+| A7 | 看门狗/90s 硬超时仅纸面 | 客户端实现：不完整标记超时（hardTimeoutMs）→ 丢弃 + 浮层告警 ✅（P1-3） |
+| A8 | 助手消息判定用排除法，可能执行用户粘贴内容 | 新增 `assistantMessage` 正向选择器（配置后必须命中）；移除过宽 `[class*="self"]` ✅（P1-4） |
+| A9 | Token 对同用户进程可读（RFC 措辞失实）；审计可换行注入；busy 未置位 | §3.1 如实改写；审计字段转义 + 记录成功目标；执行期 `busy=true` 串行化 ✅（P1-5/6/7） |
 
 *END OF RFC v2*
