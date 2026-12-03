@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+import unicodedata
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -42,6 +43,18 @@ async def limit_request_body(request: Request, call_next):
         except ValueError:
             return _err("invalid_args", "invalid content-length", 400)
     return await call_next(request)
+
+
+def _display_safe(s: str) -> str:
+    """确认弹窗展示用：转义控制符与零宽/格式字符（防视觉伪装）。"""
+    out = []
+    for ch in s:
+        if ch in ("\n", "\t"):
+            out.append(ch)
+            continue
+        cat = unicodedata.category(ch)
+        out.append(f"\\u{ord(ch):04x}" if cat in ("Cc", "Cf") else ch)
+    return "".join(out)
 
 
 def _err(code: str, message: str, status: int) -> JSONResponse:
@@ -160,7 +173,7 @@ async def exec_tool(request: Request) -> JSONResponse:
         return JSONResponse({
             "ok": False,
             "need_confirm": True,
-            "confirm_question": f"元宝请求执行命令（完整命令）:\n{nc.cmd}\n\n确认执行？",
+            "confirm_question": f"元宝请求执行命令（完整命令）:\n{_display_safe(nc.cmd)}\n\n确认执行？",
             "confirm_token": token,
         }, status_code=200)
     except security.SecurityError as e:

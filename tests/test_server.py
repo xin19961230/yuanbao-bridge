@@ -89,6 +89,14 @@ def test_confirm_token_wrong_type_400(client, auth):
     assert r.json()["code"] == "invalid_args"
 
 
+def test_display_safe_strips_zwsp():
+    from server.app import _display_safe
+    s = _display_safe("git push​ --force\x07")
+    assert "​" not in s and "\x07" not in s
+    assert "\\u200b" in s and "\\u0007" in s
+    assert _display_safe("git push origin main\n第二行") == "git push origin main\n第二行"
+
+
 def test_docs_endpoints_disabled(client):
     for path in ("/docs", "/openapi.json", "/redoc"):
         assert client.get(path).status_code == 404
