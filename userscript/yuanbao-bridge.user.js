@@ -169,7 +169,9 @@
       chatRoot: '[class*="chat"], [class*="conversation"], main',
       input: 'textarea, [contenteditable="true"]',
       sendButton: 'button[type="submit"], [class*="send"]',
-      message: '[class*="message"], [class*="msg"], [class*="bubble"]'
+      message: '[class*="message"], [class*="msg"], [class*="bubble"]',
+      // 用户侧气泡（尽量识别；识别不到时靠下方哨兵过滤兜底）
+      userMessage: '[class*="user"], [class*="mine"], [class*="self"], [data-role="user"]'
     }
   };
 
@@ -437,7 +439,21 @@
       if (state.processed.has(el)) { continue; }
       var text = (el.innerText || '').trim();
       if (!text || text.indexOf(P.START) === -1) { continue; }
-      // 只处理含 START 的消息；先标记避免重复
+      // 只解析"助手侧"消息：跳过本方回填/注入（哨兵过滤 + 用户气泡启发式）
+      if (text.indexOf('[[TOOL_RESULT]]') !== -1
+        || text.indexOf('【系统提示：本地工具桥已连接】') !== -1
+        || text.indexOf('⟦') !== -1) {
+        state.processed.add(el);
+        continue;
+      }
+      var userSel = CFG.selectors.userMessage;
+      if (userSel && el.closest) {
+        try {
+          var userEl = el.closest(userSel);
+          if (userEl) { state.processed.add(el); continue; }
+        } catch (e) { /* 选择器无效时忽略该过滤 */ }
+      }
+      // 先标记避免重复
       state.processed.add(el);
       if (handleAssistantMessage(el, text)) { return; }
     }
