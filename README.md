@@ -44,8 +44,8 @@ cd yuanbao-bridge
 ## 测试
 
 ```powershell
-.\venv\Scripts\python.exe -m pytest tests/ -q      # 服务端 171 项
-npm test                                            # 协议解析 14 项 + DOM 行为 9 项（jsdom）
+.\venv\Scripts\python.exe -m pytest tests/ -q      # 服务端 188 项
+npm test                                            # 协议解析 14 项 + DOM 行为 10 项（jsdom）
 npm run build                                       # 重新构建油猴脚本
 powershell -ExecutionPolicy Bypass -File scripts\verify.ps1   # 一键全量验证
 ```

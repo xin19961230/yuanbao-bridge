@@ -319,6 +319,7 @@ def tool_run_cmd(args: dict, _confirmed: bool = False) -> str:
     try:
         proc = subprocess.Popen(          # shell=False —— 硬规则 1
             [exe, *rest],
+            stdin=subprocess.DEVNULL,     # 防 findstr/python 无输入时挂起
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             cwd=cwd,

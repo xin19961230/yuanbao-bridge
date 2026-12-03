@@ -30,6 +30,7 @@ class TestGitDangerousFlags:
         "git log --textconv -p",
         "git status -c core.pager=calc",
         "git push --exec=evil origin main",       # push 本就要确认，但 flag 先拒
+        "git diff --outputfile=x",                # opt.startswith(deny) 分支
     ])
     def test_dangerous_flag_denied(self, cmd):
         with pytest.raises(security.SecurityError) as ei:
@@ -113,6 +114,16 @@ class TestFindstrPathBoundary:
             pytest.skip("findstr not installed")
         with pytest.raises(security.SecurityError):
             tools.tool_run_cmd({"cmd": 'findstr /d:.. TOPSECRET x.txt'})
+
+    def test_no_file_arg_does_not_hang(self, sandbox):
+        """无文件参数时 findstr 读 stdin；stdin=DEVNULL 保证快速返回。"""
+        if not shutil.which("findstr"):
+            pytest.skip("findstr not installed")
+        import time
+        t0 = time.monotonic()
+        out = tools.tool_run_cmd({"cmd": "findstr hello"})
+        assert time.monotonic() - t0 < 10
+        assert "exit" in out
 
 
 class TestGitShortNameBypass:
