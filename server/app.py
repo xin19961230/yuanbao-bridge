@@ -27,6 +27,19 @@ _BRIDGE_TOKEN = security.ensure_token()
 app = FastAPI(title="Yuanbao Bridge Local Server", version=str(config.PROTOCOL_VERSION))
 
 
+@app.middleware("http")
+async def limit_request_body(request: Request, call_next):
+    """请求体上限（RFC v2.1 资源边界）：超大 body 直接 413，不进 JSON 解析。"""
+    cl = request.headers.get("content-length")
+    if cl:
+        try:
+            if int(cl) > config.MAX_REQUEST_BYTES:
+                return _err("body_too_large", "request body exceeds limit", 413)
+        except ValueError:
+            return _err("invalid_args", "invalid content-length", 400)
+    return await call_next(request)
+
+
 def _err(code: str, message: str, status: int) -> JSONResponse:
     return JSONResponse({"ok": False, "error": message, "code": code}, status_code=status)
 
@@ -72,6 +85,7 @@ async def get_config(request: Request) -> JSONResponse:
         "max_loop_depth": config.MAX_LOOP_DEPTH,
         "result_max_bytes": config.RESULT_MAX_BYTES,
         "cmd_timeout_ms": config.CMD_TIMEOUT_SECONDS * 1000,
+        "tools": [{"name": k, "desc": v["desc"]} for k, v in sorted(TOOLS.items())],
     })
 
 

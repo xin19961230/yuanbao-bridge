@@ -81,6 +81,19 @@ def test_config_returns_roots(client, auth, sandbox):
 # 协议与业务错误
 # ===========================================================================
 
+def test_body_too_large_413(client, auth):
+    big = "x" * (config.MAX_REQUEST_BYTES + 1024)
+    r = client.post("/exec", headers=auth, json={"tool": "write_file", "args": {"path": "x", "content": big}})
+    assert r.status_code == 413
+    assert r.json()["code"] == "body_too_large"
+
+
+def test_config_lists_tools(client, auth):
+    r = client.get("/config", headers=auth)
+    names = [t["name"] for t in r.json()["tools"]]
+    assert set(names) == {"read_file", "list_dir", "write_file", "run_cmd"}
+
+
 def test_exec_read_file(client, auth, sandbox):
     f = sandbox / "a.txt"
     f.write_text("你好桥", encoding="utf-8")
