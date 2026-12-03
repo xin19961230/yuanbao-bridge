@@ -89,6 +89,11 @@ def test_confirm_token_wrong_type_400(client, auth):
     assert r.json()["code"] == "invalid_args"
 
 
+def test_docs_endpoints_disabled(client):
+    for path in ("/docs", "/openapi.json", "/redoc"):
+        assert client.get(path).status_code == 404
+
+
 def test_body_too_large_413(client, auth):
     big = "x" * (config.MAX_REQUEST_BYTES + 1024)
     r = client.post("/exec", headers=auth, json={"tool": "write_file", "args": {"path": "x", "content": big}})

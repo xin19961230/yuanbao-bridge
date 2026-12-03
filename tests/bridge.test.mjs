@@ -227,8 +227,8 @@ test('循环上限：超过 maxLoop 后硬停并显示"继续"', async () => {
   appendMsg(env, 'assistant', '[[TOOL]] list_dir {"path": "C:/sandbox"} [[/TOOL]]');
   await wait(450);
   assert.equal(env.win.__sent.length, 1);
-  // 第二轮助手消息 → 计数超限，不再自动发送
-  appendMsg(env, 'assistant', '[[TOOL]] list_dir {"path": "C:/sandbox"} [[/TOOL]]');
+  // 第二轮助手消息（不同的调用，避免被 30s 去重跳过）→ 计数超限，不再自动发送
+  appendMsg(env, 'assistant', '[[TOOL]] list_dir {"path": "C:/sandbox2"} [[/TOOL]]');
   await wait(450);
   assert.equal(env.execCalls.length, 2);
   assert.equal(env.win.__sent.length, 1);   // 未发送

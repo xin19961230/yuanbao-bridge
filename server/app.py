@@ -24,7 +24,11 @@ log = logging.getLogger("yuanbao-bridge")
 
 _BRIDGE_TOKEN = security.ensure_token()
 
-app = FastAPI(title="Yuanbao Bridge Local Server", version=str(config.PROTOCOL_VERSION))
+app = FastAPI(
+    title="Yuanbao Bridge Local Server",
+    version=str(config.PROTOCOL_VERSION),
+    docs_url=None, redoc_url=None, openapi_url=None,   # P2：关闭无鉴权文档端点
+)
 
 
 @app.middleware("http")
@@ -69,6 +73,8 @@ async def health(request: Request) -> JSONResponse:
     try:
         security.check_host(request.headers.get("host"))
     except security.SecurityError:
+        security.audit("reject_bad_host", host=request.headers.get("host"),
+                       client=request.client.host if request.client else "?")
         return _err("bad_host", "host header not allowed", 403)
     return JSONResponse({"ok": True, "protocol_version": config.PROTOCOL_VERSION})
 
@@ -96,8 +102,14 @@ async def exec_tool(request: Request) -> JSONResponse:
         return denied
 
     try:
-        body = await request.json()
-    except json.JSONDecodeError:
+        raw = await request.body()
+    except Exception:
+        return _err("invalid_args", "cannot read request body", 400)
+    if len(raw) > config.MAX_REQUEST_BYTES:   # chunked 传输兜底（中间件只看 CL）
+        return _err("body_too_large", "request body exceeds limit", 413)
+    try:
+        body = json.loads(raw)
+    except (json.JSONDecodeError, UnicodeDecodeError):
         security.audit("reject_bad_json", client=request.client.host if request.client else "?")
         return _err("invalid_json", "request body is not valid JSON", 400)
     if not isinstance(body, dict):

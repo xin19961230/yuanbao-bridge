@@ -31,6 +31,8 @@ class TestGitDangerousFlags:
         "git status -c core.pager=calc",
         "git push --exec=evil origin main",       # push 本就要确认，但 flag 先拒
         "git diff --outputfile=x",                # opt.startswith(deny) 分支
+        "git commit -F C:\\outside\\msg.txt",      # 终验 P2：-F 读沙箱外文件
+        "git commit --file=C:\\outside\\msg.txt",
     ])
     def test_dangerous_flag_denied(self, cmd):
         with pytest.raises(security.SecurityError) as ei:
@@ -91,6 +93,17 @@ class TestGitDestructive:
         assert "exit" in out   # 无仓库 → 非零退出，但引擎放行
 
 
+class TestPipFlags:
+    def test_path_flag_denied(self):
+        """终验 P2：pip list --path <沙箱外> 的轻度读边界。"""
+        if not shutil.which("pip"):
+            pytest.skip("pip not installed")
+        with pytest.raises(security.SecurityError):
+            tools.tool_run_cmd({"cmd": "pip list --path C:\\Windows"})
+        with pytest.raises(security.SecurityError):
+            tools.tool_run_cmd({"cmd": "pip show --target C:\\x pkg"})
+
+
 class TestFindstrPathBoundary:
     """P0-3：findstr 相对路径穿越必须被拦。"""
 
@@ -116,6 +129,22 @@ class TestFindstrPathBoundary:
             pytest.skip("findstr not installed")
         with pytest.raises(security.SecurityError):
             tools.tool_run_cmd({"cmd": 'findstr /d:.. TOPSECRET x.txt'})
+
+    def test_recursive_switch_denied(self, sandbox):
+        """终验新 P0：/s 递归会跟随 junction/symlink 走出沙箱。"""
+        if not shutil.which("findstr"):
+            pytest.skip("findstr not installed")
+        with pytest.raises(security.SecurityError):
+            tools.tool_run_cmd({"cmd": 'findstr /s TOPSECRET *'})
+        with pytest.raises(security.SecurityError):
+            tools.tool_run_cmd({"cmd": 'findstr /S /I TOPSECRET *'})
+
+    def test_unc_forward_slash_treated_as_path(self, sandbox):
+        """'//server/share' 不能被当成开关跳过。"""
+        if not shutil.which("findstr"):
+            pytest.skip("findstr not installed")
+        with pytest.raises(security.SecurityError):
+            tools.tool_run_cmd({"cmd": 'findstr TOPSECRET //server/share/secret.txt'})
 
     def test_no_file_arg_does_not_hang(self, sandbox):
         """无文件参数时 findstr 读 stdin；stdin=DEVNULL 保证快速返回。"""

@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -241,6 +242,14 @@ def _pick_cwd() -> str:
     return os.getcwd()
 
 
+_FINDSTR_SWITCH_RE = re.compile(r"^/[A-Za-z]")
+
+
+def _is_findstr_switch(a: str) -> bool:
+    """仅把 '/字母' 视为开关；'//server/share' 这类 UNC 前斜杠形式必须当路径校验。"""
+    return bool(_FINDSTR_SWITCH_RE.match(a)) and not a.startswith("//")
+
+
 def tool_run_cmd(args: dict, _confirmed: bool = False) -> str:
     cmd = args.get("cmd", "")
     if not isinstance(cmd, str) or not cmd.strip():
@@ -289,11 +298,19 @@ def tool_run_cmd(args: dict, _confirmed: bool = False) -> str:
             403,
         )
 
+    # pip 的危险参数可出现在子命令之后（任意位置扫描）
+    if program_key == "pip":
+        for a in rest:
+            la = a.lower()
+            if la in ("-r",) or la.startswith(("--path", "--target", "--requirement")):
+                security.audit("cmd_denied", program=program_key, verdict="flag", args=cmd)
+                raise SecurityError("cmd_not_allowed", "dangerous pip flag not allowed", 403)
+
     # findstr 的路径参数必须落在沙箱内（P0-3：含相对路径与 ..\ 穿越）
     if program_key == "findstr":
         cwd_for_check = _pick_cwd()
         for a in rest[1:]:
-            if a.startswith("/"):
+            if _is_findstr_switch(a):
                 continue
             candidate = os.path.realpath(os.path.join(cwd_for_check, a))
             if not security._within_roots(candidate):

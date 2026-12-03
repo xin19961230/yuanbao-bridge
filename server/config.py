@@ -80,7 +80,8 @@ CMD_PATTERNS: dict[str, dict[str, tuple[str, ...]]] = {
     "pip": {
         "auto": ("list", "show", "freeze", "--version", "-V", "--help"),
         "confirm": (),
-        "deny": ("install", "uninstall", "download", "wheel", "-r", "--requirement"),
+        "deny": ("install", "uninstall", "download", "wheel", "-r", "--requirement",
+                 "--path", "--target"),
     },
     "findstr": {
         "auto": (),      # 任意参数（路径校验另做）
@@ -98,17 +99,19 @@ CMD_PATTERNS: dict[str, dict[str, tuple[str, ...]]] = {
 SCRIPT_RUNNERS = ("python", "node")
 
 # git 危险 flag（出现在任意参数位置都硬拒；RFC §2.3 flag 面加固）
-GIT_DENY_ARG_EXACT = ("-c",)
+# git 危险 flag 兜底精确项（小写比较）：-c 配置注入；-f 强删等价（-F 读任意文件见前缀）
+GIT_DENY_ARG_EXACT = ("-c", "-f")
 GIT_DENY_ARG_PREFIXES = (
     "--upload-pack", "--receive-pack", "--exec-path", "--output",
     "--ext-diff", "--textconv", "--config-env", "--git-dir", "--work-tree",
     "--namespace", "--no-pager=", "--pager=",
     "--no-index",     # P0-4：读沙箱外任意文件（含 token 文件）
     "--exec",         # push 的任意执行面
+    "--file",         # commit --file 可读沙箱外文件为提交信息
 )
 
-# findstr 的危险开关：/f: /g: 从文件读列表；/d: 目录搜索（P0-3 关联）
-FINDSTR_DENY_ARG_PREFIXES = ("/f:", "/g:", "/d:", "@")
+# findstr 的危险开关：/f: /g: 从文件读列表；/d: 目录搜索；/s 递归（跟随 junction/symlink 出沙箱）
+FINDSTR_DENY_ARG_PREFIXES = ("/f:", "/g:", "/d:", "/s", "@")
 
 # where 的递归开关 /r 可枚举沙箱外目录 → 拒（RFC §3.2 读边界）
 WHERE_DENY_ARG_PREFIXES = ("/r",)
