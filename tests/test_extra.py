@@ -11,7 +11,7 @@ from server import config, security, tools
 from server.app import app
 from server.tools import ToolError
 
-BASE = "http://127.0.0.1:8765"
+BASE = f"http://127.0.0.1:{config.PORT}"
 
 
 @pytest.fixture()

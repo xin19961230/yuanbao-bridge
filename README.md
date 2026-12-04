@@ -8,7 +8,7 @@
 ## 架构
 
 ```
-元宝网页版 ⇄ Tampermonkey 脚本 ⇄ http://127.0.0.1:8765 ⇄ 本地服务（Python）
+元宝网页版 ⇄ Tampermonkey 脚本 ⇄ http://127.0.0.1:<端口> ⇄ 本地服务（Python）
 ```
 
 - **协议**：模型输出 `[[TOOL]] tool {"args"} [[/TOOL]]`；脚本解析 → 调本地服务 → `[[TOOL_RESULT]]` 回填
@@ -39,7 +39,7 @@ cd yuanbao-bridge
 |---|---|---|
 | 沙箱目录 | 环境变量 `YB_SANDBOX_ROOTS`（`;` 分隔多根） | 不设置则默认仓库内 `./sandbox` |
 | 状态目录 | `YB_STATE_DIR` | Token/审计日志位置，默认 `<用户主目录>\.yuanbao-bridge` |
-| 端口 | `server/config.py` `PORT` | 默认 8765 |
+| 端口 | 环境变量 `YB_PORT`（默认 8765） | 冲突时改端口；脚本菜单「设置服务地址」需同步 |
 | 自动注入 | 油猴菜单开关 | 默认关，手动注入更可控 |
 
 ## 测试
@@ -60,7 +60,7 @@ powershell -ExecutionPolicy Bypass -File scripts\verify.ps1   # 一键全量验�
 - **文件工具不可触达 `.git` 目录**（防 hooks 植入绕过确认；`git` 命令本身在沙箱内仓库正常可用）；`GIT_CEILING_DIRECTORIES` 阻止 git 向上发现沙箱外父仓库
 - Bridge Token 挡的是**跨源网页 / DNS rebinding / 局域网**调用；它**不防同用户本机进程**（能读 token 文件的进程本就有执行能力）
 - 所有被拒请求与执行都写审计日志（沙箱外，字段转义防伪造）
-- **单用户单机使用**：不要把 8765 端口暴露到局域网
+- **单用户单机使用**：不要把服务端口暴露到局域网
 
 ## 文档
 

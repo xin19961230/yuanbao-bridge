@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from server import config
 from server.app import app
 
-BASE = "http://127.0.0.1:8765"
+BASE = f"http://127.0.0.1:{config.PORT}"
 
 
 @pytest.fixture()

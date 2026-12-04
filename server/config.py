@@ -11,11 +11,12 @@ from pathlib import Path
 # 服务
 # ---------------------------------------------------------------------------
 HOST = "127.0.0.1"
-PORT = 8765
+PORT = int(os.environ.get("YB_PORT", "8765"))   # 端口冲突时用 YB_PORT 覆盖
 PROTOCOL_VERSION = 1
 
-# 允许的 Host 头（封 DNS rebinding）
-ALLOWED_HOSTS = {"127.0.0.1:8765", "localhost:8765", f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
+# Host 头允许集合按当前端口动态生成（封 DNS rebinding；支持自定义端口）
+def allowed_hosts() -> set[str]:
+    return {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 
 # Bridge Token 与审计日志的家：沙箱外固定目录
 STATE_DIR = Path(os.environ.get("YB_STATE_DIR", Path.home() / ".yuanbao-bridge"))

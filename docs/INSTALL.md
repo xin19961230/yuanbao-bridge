@@ -27,7 +27,7 @@ $env:YB_SANDBOX_ROOTS = "D:\work;D:\notes"
 启动成功后控制台会打印：
 
 ```
-监听:   http://127.0.0.1:8765
+监听:   http://127.0.0.1:<YB_PORT，默认8765>
 沙箱:   ['D:\\work', 'D:\\notes']
 Token:  已生成/复用于 C:\Users\wumingxin\.yuanbao-bridge\token
         值: <64位随机串>

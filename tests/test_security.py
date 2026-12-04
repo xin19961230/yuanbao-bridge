@@ -165,7 +165,7 @@ class TestAuth:
         with pytest.raises(security.SecurityError):
             security.check_token(None, "right")
 
-    @pytest.mark.parametrize("host", ["127.0.0.1:8765", "localhost:8765"])
+    @pytest.mark.parametrize("host", [f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"])
     def test_host_allowed(self, host):
         security.check_host(host)
 
@@ -174,6 +174,14 @@ class TestAuth:
         with pytest.raises(security.SecurityError) as ei:
             security.check_host(host)
         assert ei.value.code == "bad_host"
+
+    def test_custom_port_host(self, monkeypatch):
+        """YB_PORT 改端口后，Host 校验应随当前端口动态变化。"""
+        monkeypatch.setattr(config, "PORT", 9123)
+        security.check_host("127.0.0.1:9123")
+        security.check_host("localhost:9123")
+        with pytest.raises(security.SecurityError):
+            security.check_host("127.0.0.1:8765")
 
 
 # ===========================================================================

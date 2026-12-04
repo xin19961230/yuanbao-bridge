@@ -120,7 +120,7 @@
 
 - ~~Origin/Referer 校验~~ **废除**——GM_xmlhttpRequest 由扩展后台发起，不携带页面 Origin；按字面实现主流程必卡死，放空则认证归零（本机任意进程与 DNS rebinding 均不受 Origin 约束）
 - **Bridge Token**：服务端首启生成 `secrets.token_urlsafe(32)`，持久化于 `<用户主目录>\.yuanbao-bridge\token`（沙箱外，模型不可写）；每次启动读取复用（重启不换 token）。控制台打印。脚本首次运行弹输入框粘贴，`GM_setValue` 持久化，此后每请求携带 `X-Bridge-Token` 头
-- **Host 头校验**：仅允许 `127.0.0.1:8765` / `localhost:8765`——3 行代码封死 DNS rebinding
+- **Host 头校验**：仅允许当前监听端口的 `127.0.0.1:<PORT>` / `localhost:<PORT>`（默认 8765，`YB_PORT` 可覆盖）——封死 DNS rebinding
 - Token 校验用 `secrets.compare_digest`；失败 403 `token_invalid` + 审计日志（记录来源地址端口）
 
 ```jsonc
@@ -224,7 +224,7 @@
 | 提示注入 → 执行（核心威胁） | 文件/网页内容藏 `[[TOOL]] run_cmd` 恶意指令 | 真正闸门 = **argv 模式表**（§2.3：-c/-m/config/install 等执行向量硬拒）+ **python/node 脚本执行必确认**（write→run 链唯一闸门）+ 结果消毒（§2.1）+ 循环上限。字符串层黑名单仅纵深防御 |
 | 提示注入 → 复述（P1-5） | 模型在自己回复里复述注入的标记——字面合法的助手消息 | 结果消毒掐断"字面复制"主路径；复述构造的新命令仍受模式表约束；确认档兜底 |
 | 本机恶意进程直连 /exec | 无 Origin 头概念，绕过任何 Origin 校验 | **Bridge Token**（共享密钥）+ 回环绑定。**边界声明**：Token 文件对同用户本机进程可读——Token 的真实作用是挡"无本地读权限"的攻击者（跨源网页、DNS rebinding、局域网），**不覆盖同用户本机进程**（该进程本就能执行任意命令，不构成额外提权） |
-| DNS rebinding | 恶意域名解析到 127.0.0.1，同源请求打 /exec | **Host 头校验**（仅 127.0.0.1:8765 / localhost:8765）+ Token |
+| DNS rebinding | 恶意域名解析到 127.0.0.1，同源请求打 /exec | **Host 头校验**（仅当前端口的 127.0.0.1/localhost）+ Token |
 | 工具描述投毒 | 系统提示词被污染 | 提示词由脚本固定模板 + /config 渲染，不读取任何本地文件内容生成 |
 | 误删/误覆盖 | 模型幻觉、路径算错 | .trash 备份 + 无删除工具 + fsync 顺序 + .trash 禁写 |
 | 路径逃逸 | `..\`、junction、8.3、`\\?\`、尾点、ADS、保留名 | §3.2 recipe（写死）+ §4 测试矩阵逐项覆盖 |

@@ -143,7 +143,7 @@ def check_token(provided: str | None, expected: str) -> None:
 
 
 def check_host(host: str | None) -> None:
-    if host not in config.ALLOWED_HOSTS:
+    if host not in config.allowed_hosts():
         raise SecurityError("bad_host", "host header not allowed", 403)
 
 

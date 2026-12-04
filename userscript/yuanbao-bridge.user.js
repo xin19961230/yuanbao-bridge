@@ -4,11 +4,11 @@
 // ==UserScript==
 // @name         Yuanbao Bridge — 元宝网页版本地工具桥
 // @namespace    https://github.com/local/yuanbao-bridge
-// @version      0.2.4
+// @version      0.2.5
 // @description  让元宝网页版通过 [[TOOL]] 标记调用本地受控工具（文件读写/命令执行）。需配合本地服务运行。
 // @match        https://yuanbao.tencent.com/*
-// @match        http://127.0.0.1:8765/mock*
-// @match        http://localhost:8765/mock*
+// @match        http://127.0.0.1/mock*
+// @match        http://localhost/mock*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -430,7 +430,7 @@
         ui(lines.join('\n'), { autoHideMs: 20000 });
       });
     }).catch(function (e) {
-      lines.push('❌ 本地服务不可达: ' + e.message + '（先启动 server，确认 127.0.0.1:8765）');
+      lines.push('❌ 本地服务不可达: ' + e.message + '（先启动 server，确认 ' + CFG.baseUrl + '）');
       ui(lines.join('\n'), { autoHideMs: 20000 });
     });
   }
@@ -615,6 +615,14 @@
       }).catch(function (e) { ui('服务不可达: ' + e.message); });
     });
     GM_registerMenuCommand('一键自检', function () { selfCheck(); });
+    GM_registerMenuCommand('设置服务地址', function () {
+      var u = window.prompt('本地服务地址（含端口，例如 http://127.0.0.1:8765）：', CFG.baseUrl);
+      if (u && u.trim()) {
+        CFG.baseUrl = u.trim().replace(/\/+$/, '');
+        saveCfg(CFG);
+        ui('服务地址已更新: ' + CFG.baseUrl);
+      }
+    });
     GM_registerMenuCommand('调试：打印候选元素', function () {
       ['chatRoot', 'message', 'input', 'sendButton'].forEach(function (k) {
         var els = document.querySelectorAll(CFG.selectors[k]);
