@@ -11,6 +11,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..');
 const parserSrc = readFileSync(join(root, 'userscript/src/parser.js'), 'utf8');
 const bridgeSrc = readFileSync(join(root, 'userscript/src/bridge.js'), 'utf8');
+const agentSrc = readFileSync(join(root, 'userscript/src/agent.js'), 'utf8');
 
 const HTML = `<!doctype html><html><body>
   <div id="chat"></div>
@@ -20,7 +21,7 @@ const HTML = `<!doctype html><html><body>
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function makeEnv({ responses, confirmResult = true, maxLoop = 8, hardTimeoutMs = 5000, clearOnSend = true } = {}) {
+function makeEnv({ responses, confirmResult = true, maxLoop = 8, hardTimeoutMs = 5000, clearOnSend = true, agentMode = false } = {}) {
   const dom = new JSDOM(HTML, {
     url: 'https://yuanbao.tencent.com/chat',
     pretendToBeVisual: true,
@@ -33,6 +34,7 @@ function makeEnv({ responses, confirmResult = true, maxLoop = 8, hardTimeoutMs =
       completeQuietMs: 40,
       autoSendDelayMs: 10,
       autoInject: false,
+      agentMode,
       hardTimeoutMs: hardTimeoutMs,
       selectors: {
         chatRoot: '#chat', input: 'textarea', sendButton: 'button.send',
@@ -87,6 +89,7 @@ function makeEnv({ responses, confirmResult = true, maxLoop = 8, hardTimeoutMs =
 
 async function boot(env) {
   env.win.eval(parserSrc);
+  env.win.eval(agentSrc);
   env.win.eval(bridgeSrc);
   await wait(60);   // DOMContentLoaded + /config 拉取
 }
@@ -285,6 +288,557 @@ test('循环上限：超过 maxLoop 后硬停并显示"继续"', async () => {
   assert.equal(env.win.__sent.length, 1);   // 未发送
   const panel = env.win.document.getElementById('yb-panel');
   assert.match(panel.textContent, /循环上限/);
+  env.dom.window.close();
+});
+
+function appendTool(env, tool, args, requestId = env.win.__YB__.state.task.replyId) {
+  return appendMsg(env, 'assistant', '[[TOOL]] ' + tool + ' '
+    + JSON.stringify({ ...args, _request_id: requestId }) + ' [[/TOOL]]');
+}
+
+function submitTask(env, text) {
+  const ta = env.win.document.querySelector('textarea');
+  ta.value = text;
+  ta.dispatchEvent(new env.win.Event('input', { bubbles: true }));
+  env.win.document.querySelector('button.send').click();
+}
+
+test('真实元宝控件形态：Quill 输入和 DIV 发送按钮可完成文件任务', async () => {
+  const env = makeEnv({ agentMode: true });
+  const win = env.win;
+  const input = win.document.createElement('div');
+  input.className = 'ql-editor ql-blank';
+  input.setAttribute('contenteditable', 'true');
+  win.document.querySelector('textarea').replaceWith(input);
+  const button = win.document.createElement('div');
+  button.id = 'yuanbao-send-btn';
+  button.className = 'SendButton_disabled__abc';
+  button.textContent = '发送';
+  win.document.querySelector('button.send').replaceWith(button);
+  const cfg = env.store.get('yb_cfg');
+  cfg.selectors.input = '.ql-editor[contenteditable="true"]';
+  cfg.selectors.sendButton = '#yuanbao-send-btn';
+  input.addEventListener('input', () => { button.className = input.textContent ? '' : 'SendButton_disabled__abc'; });
+  button.addEventListener('click', () => {
+    win.__sent.push(input.textContent);
+    input.textContent = '';
+    input.dispatchEvent(new win.Event('input', { bubbles: true }));
+  });
+  await boot(env);
+  input.textContent = '列出当前目录';
+  input.dispatchEvent(new win.Event('input', { bubbles: true }));
+  button.click();
+  await wait(400);
+  assert.equal(env.execCalls.length, 1);
+  assert.match(win.__sent[0], /TOOL-OK/);
+  assert.equal(input.textContent, '');
+  env.dom.window.close();
+});
+
+test('Agent：明确列目录任务不依赖模型输出工具标记', async () => {
+  const env = makeEnv({ agentMode: true, responses: { list_dir: { ok: true, result: 'FILE demo.txt' } } });
+  await boot(env);
+  submitTask(env, '列出当前目录');
+  await wait(500);
+  assert.equal(env.execCalls.length, 1);
+  assert.equal(env.execCalls[0].data.tool, 'list_dir');
+  assert.equal(env.execCalls[0].data.args.path, 'C:/sandbox');
+  assert.equal(env.win.__sent.length, 1);
+  assert.match(env.win.__sent[0], /demo\.txt/);
+  assert.match(env.win.document.getElementById('yb-agent-result').textContent, /demo\.txt/);
+  appendMsg(env, 'assistant', '我无法访问你电脑上的文件。');
+  await wait(200);
+  assert.equal(env.execCalls.length, 1);
+  assert.equal(env.win.__YB__.state.task.status, 'completed');
+  env.dom.window.close();
+});
+
+test('Agent：写入保留用户正文尾随空白和换行', async () => {
+  const body = '第一行\n第二行  \n';
+  const env = makeEnv({ agentMode: true, responses: (req) => req.tool === 'write_file'
+    ? { ok: true, result: 'written' } : { ok: true, result: body } });
+  await boot(env);
+  submitTask(env, '写入 demo.txt，内容为：' + body);
+  await wait(400);
+  assert.equal(env.execCalls[0].data.args.content, body);
+  assert.equal(env.win.__YB__.state.task.status, 'completed');
+  env.dom.window.close();
+});
+
+test('Agent：写入后读回核验，成功不依赖模型口头声明', async () => {
+  const env = makeEnv({ agentMode: true, responses: (req) => req.tool === 'write_file'
+    ? { ok: true, result: 'written: demo.txt' }
+    : { ok: true, result: '你好，Agent' } });
+  await boot(env);
+  submitTask(env, '写入 demo.txt，内容为：你好，Agent');
+  await wait(500);
+  assert.deepEqual(env.execCalls.map((c) => c.data.tool), ['write_file', 'read_file']);
+  assert.equal(env.execCalls[0].data.args.content, '你好，Agent');
+  assert.equal(env.execCalls[1].data.args.path, 'C:/sandbox/demo.txt');
+  assert.match(env.win.document.getElementById('yb-agent-result').textContent, /读回核验通过/);
+  assert.equal(env.win.__YB__.state.task.status, 'completed');
+  env.dom.window.close();
+});
+
+test('Agent：读回内容不一致时明确失败而非假成功', async () => {
+  const env = makeEnv({ agentMode: true, responses: (req) => req.tool === 'write_file'
+    ? { ok: true, result: 'written' } : { ok: true, result: '其他内容' } });
+  await boot(env);
+  submitTask(env, '写入 demo.txt，内容为：预期内容');
+  await wait(500);
+  assert.equal(env.win.__YB__.state.task.status, 'failed');
+  assert.match(env.win.document.getElementById('yb-agent-result').textContent, /核验失败/);
+  env.dom.window.close();
+});
+
+test('Agent：闲聊不执行本地工具，历史消息也不执行', async () => {
+  const env = makeEnv({ agentMode: true });
+  appendMsg(env, 'assistant', '[[TOOL]] write_file {"path":"C:/sandbox/a.txt","content":"old"} [[/TOOL]]');
+  await boot(env);
+  submitTask(env, '你好');
+  await wait(250);
+  assert.equal(env.execCalls.length, 0);
+  assert.deepEqual(env.win.__sent, ['你好']);
+  env.dom.window.close();
+});
+
+test('Agent：复杂任务的读取→写入→核验→结束闭环', async () => {
+  const env = makeEnv({ agentMode: true, responses: (req) => ({
+    ok: true, result: req.tool === 'list_dir' ? 'FILE source.txt'
+      : req.tool === 'write_file' ? 'written: output.txt'
+      : req.args.path.endsWith('output.txt') ? '摘要正文' : '原始文档'
+  }) });
+  await boot(env);
+  submitTask(env, '读取工作区文档并生成摘要文件');
+  await wait(280);
+  appendTool(env, 'read_file', { path: 'C:/sandbox/source.txt' });
+  await wait(300);
+  assert.equal(env.execCalls.at(-1).data.tool, 'read_file');
+  appendTool(env, 'write_file', { path: 'C:/sandbox/output.txt', content: '摘要正文' });
+  await wait(350);
+  assert.deepEqual(env.execCalls.map((c) => c.data.tool), ['list_dir', 'read_file', 'write_file', 'read_file']);
+  assert.match(env.win.__sent.at(-1), /读回核验通过/);
+  appendMsg(env, 'assistant', '摘要文件已创建。');
+  await wait(160);
+  assert.equal(env.win.__YB__.state.task.status, 'completed');
+  env.dom.window.close();
+});
+
+test('Agent：生成停止按钮出现期间不提前执行完整标记', async () => {
+  const env = makeEnv({ agentMode: true });
+  await boot(env);
+  submitTask(env, '整理当前目录文件');
+  await wait(280);
+  const stop = env.win.document.createElement('button');
+  stop.setAttribute('aria-label', '停止生成');
+  env.win.document.body.appendChild(stop);
+  const msg = appendTool(env, 'read_file', { path: 'C:/sandbox/a.txt' });
+  await wait(180);
+  assert.equal(env.execCalls.length, 1);
+  stop.remove();
+  msg.textContent += '\n';
+  await wait(250);
+  assert.equal(env.execCalls.length, 2);
+  env.dom.window.close();
+});
+
+test('元宝发送控件仅切换停止 class 时也能恢复扫描', async () => {
+  const env = makeEnv({ agentMode: true });
+  await boot(env);
+  submitTask(env, '整理当前目录文件');
+  await wait(280);
+  const send = env.win.document.querySelector('button.send');
+  send.id = 'yuanbao-send-btn';
+  send.className = 'send SendButton_sendStop__abc';
+  appendTool(env, 'read_file', { path: 'C:/sandbox/a.txt' });
+  await wait(180);
+  assert.equal(env.execCalls.length, 1);
+  send.className = 'send';
+  await wait(220);
+  assert.equal(env.execCalls.length, 2);
+  env.dom.window.close();
+});
+
+test('Agent：读取并总结由本地读取、模型只输出正文', async () => {
+  const env = makeEnv({ agentMode: true, responses: { read_file: { ok: true, result: '正文内容：虚构数据 42' } } });
+  await boot(env);
+  submitTask(env, '读取 doc.txt 并总结');
+  await wait(280);
+  assert.deepEqual(env.execCalls.map((c) => c.data.tool), ['read_file']);
+  assert.match(env.win.__sent[0], /<<<FILE/);
+  assert.match(env.win.__sent[0], /虚构数据 42/);
+  appendMsg(env, 'assistant', '总结：文档包含一项虚构数据，数值为 42。');
+  await wait(220);
+  assert.equal(env.win.__YB__.state.task.status, 'completed');
+  assert.equal(env.execCalls.length, 1);
+  assert.match(env.win.document.getElementById('yb-agent-result').textContent, /未修改任何本地文件/);
+  env.dom.window.close();
+});
+
+test('Agent：读取-模型处理-写入闭环，不依赖模型输出工具标记', async () => {
+  const output = '订单：TEST-42\n合计：76元';
+  const env = makeEnv({ agentMode: true, responses: (req) => req.tool === 'read_file'
+    ? { ok: true, result: req.args.path.endsWith('out.txt') ? output : '虚构订单文本\n商品A：3件' }
+    : { ok: true, result: 'written' } });
+  await boot(env);
+  submitTask(env, '读取 in.txt，提取订单编号并计算合计，写入 out.txt');
+  await wait(280);
+  assert.equal(env.execCalls[0].data.tool, 'read_file');
+  assert.equal(env.execCalls[0].data.args.path, 'C:/sandbox/in.txt');
+  assert.match(env.win.__sent[0], /<<<FILE/);
+  assert.match(env.win.__sent[0], /虚构订单文本/);
+  assert.equal(env.win.__YB__.state.task.phase, 'model');
+  appendMsg(env, 'assistant', '处理完成：\n**订单：TEST-42**\n- 合计：76元\n多余解释');
+  await wait(400);
+  assert.deepEqual(env.execCalls.map((c) => c.data.tool), ['read_file', 'write_file', 'read_file']);
+  assert.equal(env.execCalls[1].data.args.path, 'C:/sandbox/out.txt');
+  assert.equal(env.execCalls[1].data.args.content, output);
+  assert.match(env.win.document.getElementById('yb-agent-result').textContent, /读回核验通过/);
+  assert.equal(env.win.__YB__.state.task.status, 'completed');
+  env.dom.window.close();
+});
+
+test('Agent：模型未给出可写入内容时暂停而非假成功', async () => {
+  const env = makeEnv({ agentMode: true, responses: (req) => req.tool === 'read_file'
+    ? { ok: true, result: '源内容' } : { ok: true, result: 'written' } });
+  await boot(env);
+  submitTask(env, '读取 in.txt，总结后写入 out.txt');
+  await wait(280);
+  appendMsg(env, 'assistant', '```\n   \n```');
+  await wait(200);
+  assert.equal(env.win.__YB__.state.task.status, 'paused');
+  assert.equal(env.execCalls.length, 1);
+  env.dom.window.close();
+});
+
+test('Agent：首次发送建立新会话时接续任务', async () => {
+  const env = makeEnv({ agentMode: true });
+  await boot(env);
+  submitTask(env, '整理当前目录文件');
+  await wait(280);
+  const task = env.win.__YB__.state.task;
+  const sent = env.win.__sent.at(-1);
+  assert.ok(sent.includes(task.id));
+  appendMsg(env, 'user', sent);
+  env.win.history.pushState({}, '', '/chat/auto-created');
+  await wait(150);
+  assert.equal(env.win.__YB__.state.task, task);
+  assert.equal(task.status, 'waiting');
+  assert.equal(task.adoptedRoute, true);
+  assert.equal(env.win.__YB__.state.route, env.win.location.href);
+  appendTool(env, 'read_file', { path: 'C:/sandbox/a.txt' });
+  await wait(250);
+  assert.equal(env.execCalls.length, 2);
+  env.dom.window.close();
+});
+
+test('Agent：没有本轮任务标识的地址变化仍中止旧任务', async () => {
+  const env = makeEnv({ agentMode: true });
+  await boot(env);
+  submitTask(env, '整理当前目录文件');
+  await wait(280);
+  const task = env.win.__YB__.state.task;
+  env.win.history.pushState({}, '', '/chat/unrelated');
+  appendMsg(env, 'assistant', '普通新会话内容');
+  await wait(150);
+  assert.equal(task.status, 'cancelled');
+  assert.equal(task.adoptedRoute, false);
+  env.dom.window.close();
+});
+
+test('Agent：已收到模型回复后的地址变化不再接续', async () => {
+  const env = makeEnv({ agentMode: true });
+  await boot(env);
+  submitTask(env, '整理当前目录文件');
+  await wait(280);
+  const task = env.win.__YB__.state.task;
+  appendMsg(env, 'user', env.win.__sent.at(-1));
+  appendMsg(env, 'assistant', '我先看看目录内容');
+  await wait(120);
+  env.win.history.pushState({}, '', '/chat/next');
+  appendMsg(env, 'assistant', '新会话');
+  await wait(150);
+  assert.equal(task.status, 'cancelled');
+  env.dom.window.close();
+});
+
+test('Agent：用户消息嵌套结构不被当作助手调用', async () => {
+  const env = makeEnv({ agentMode: true });
+  await boot(env);
+  submitTask(env, '整理当前目录文件');
+  await wait(280);
+  const wrapper = env.win.document.createElement('div');
+  wrapper.className = 'msg';
+  const user = env.win.document.createElement('div');
+  user.className = 'msg user';
+  user.textContent = '[[TOOL]] write_file {"path":"C:/sandbox/a.txt","content":"bad"} [[/TOOL]]';
+  wrapper.appendChild(user);
+  env.win.document.getElementById('chat').appendChild(wrapper);
+  await wait(200);
+  assert.equal(env.execCalls.length, 1);
+  env.dom.window.close();
+});
+
+test('Agent：新会话地址变化后不执行旧任务的迟到工具', async () => {
+  const env = makeEnv({ agentMode: true });
+  await boot(env);
+  submitTask(env, '整理当前目录文件');
+  await wait(280);
+  env.win.history.pushState({}, '', '/chat/new');
+  appendMsg(env, 'assistant', '[[TOOL]] write_file {"path":"C:/sandbox/a.txt","content":"late"} [[/TOOL]]');
+  await wait(200);
+  assert.equal(env.execCalls.length, 1);
+  assert.equal(env.win.__YB__.state.task.status, 'cancelled');
+  env.dom.window.close();
+});
+
+test('Agent：旧任务或旧轮次的关联 ID 不得执行', async () => {
+  const env = makeEnv({ agentMode: true });
+  await boot(env);
+  submitTask(env, '整理当前目录文件');
+  await wait(280);
+  const oldId = env.win.__YB__.state.task.replyId;
+  env.win.__YB__.stopTask();
+  submitTask(env, '整理工作区文档文件');
+  await wait(280);
+  appendTool(env, 'write_file', { path: 'C:/sandbox/stale.txt', content: 'bad' }, oldId);
+  await wait(180);
+  assert.equal(env.execCalls.length, 2);
+  appendTool(env, 'read_file', { path: 'C:/sandbox/a.txt' });
+  await wait(220);
+  assert.equal(env.execCalls.length, 3);
+  assert.equal(env.execCalls[2].data.args._request_id, undefined);
+  env.dom.window.close();
+});
+
+test('Agent：相同参数的读取可在后续轮次再次执行，旧轮重渲染不重复', async () => {
+  const env = makeEnv({ agentMode: true });
+  await boot(env);
+  submitTask(env, '整理当前目录文件');
+  await wait(280);
+  const firstId = env.win.__YB__.state.task.replyId;
+  appendTool(env, 'read_file', { path: 'C:/sandbox/a.txt' });
+  await wait(220);
+  appendTool(env, 'read_file', { path: 'C:/sandbox/a.txt' }, firstId);
+  await wait(150);
+  assert.equal(env.execCalls.length, 2);
+  appendTool(env, 'read_file', { path: 'C:/sandbox/a.txt' });
+  await wait(220);
+  assert.equal(env.execCalls.length, 3);
+  assert.equal(env.win.__YB__.state.task.waiting, true);
+  env.dom.window.close();
+});
+
+test('Agent：连接中切换路由不会执行或向新会话发送', async () => {
+  const env = makeEnv({ agentMode: true });
+  await boot(env);
+  submitTask(env, '读取 demo.txt');
+  env.win.history.pushState({}, '', '/chat/other');
+  await wait(220);
+  assert.equal(env.execCalls.length, 0);
+  assert.equal(env.win.__sent.length, 0);
+  env.dom.window.close();
+});
+
+test('Agent：缺少关联 ID 的工具不能执行', async () => {
+  const env = makeEnv({ agentMode: true });
+  await boot(env);
+  submitTask(env, '整理当前目录文件');
+  await wait(280);
+  appendMsg(env, 'assistant', '[[TOOL]] write_file {"path":"C:/sandbox/a.txt","content":"bad"} [[/TOOL]]');
+  await wait(220);
+  assert.equal(env.execCalls.length, 1);
+  assert.match(env.win.__sent.at(-1), /_request_id/);
+  env.dom.window.close();
+});
+
+test('Agent：达到上限时不执行第九次工具操作', async () => {
+  const env = makeEnv({ agentMode: true, maxLoop: 1 });
+  await boot(env);
+  submitTask(env, '整理当前目录文件');
+  await wait(280);
+  appendTool(env, 'write_file', { path: 'C:/sandbox/a.txt', content: 'too late' });
+  await wait(200);
+  assert.equal(env.execCalls.length, 1);
+  assert.equal(env.win.__YB__.state.task.status, 'paused');
+  env.dom.window.close();
+});
+
+test('Agent：复杂任务先提供真实目录结果，未调用工具最多纠正一次', async () => {
+  const env = makeEnv({ agentMode: true });
+  await boot(env);
+  submitTask(env, '查找工作区中的配置文件并修改端口');
+  await wait(400);
+  assert.equal(env.execCalls[0].data.tool, 'list_dir');
+  assert.match(env.win.__sent[0], /TOOL-OK/);
+  appendMsg(env, 'assistant', '我不知道如何访问本地文件。');
+  await wait(350);
+  assert.equal(env.win.__sent.length, 2);
+  appendMsg(env, 'assistant', '还是无法访问。');
+  await wait(350);
+  assert.equal(env.win.__sent.length, 2);
+  assert.equal(env.win.__YB__.state.task.status, 'paused');
+  assert.match(env.win.document.getElementById('yb-panel').textContent, /未调用工具/);
+  env.dom.window.close();
+});
+
+test('Agent：读取后总结先真实读文件，随后交给模型', async () => {
+  const env = makeEnv({ agentMode: true, responses: { read_file: { ok: true, result: '这里是文档正文' } } });
+  await boot(env);
+  submitTask(env, '读取 README.md 并总结');
+  await wait(400);
+  assert.equal(env.execCalls[0].data.tool, 'read_file');
+  assert.equal(env.execCalls[0].data.args.path, 'C:/sandbox/README.md');
+  assert.match(env.win.__sent[0], /这里是文档正文/);
+  appendMsg(env, 'assistant', '文档总结：这是一段正文。');
+  await wait(200);
+  assert.equal(env.win.__YB__.state.task.status, 'completed');
+  env.dom.window.close();
+});
+
+test('Agent：用户输入新草稿时不覆盖，结果留在面板', async () => {
+  const env = makeEnv({ agentMode: true });
+  await boot(env);
+  submitTask(env, '列出当前目录');
+  env.win.document.querySelector('textarea').value = '不要覆盖我的草稿';
+  await wait(400);
+  assert.equal(env.win.__sent.length, 0);
+  assert.equal(env.win.document.querySelector('textarea').value, '不要覆盖我的草稿');
+  assert.match(env.win.document.getElementById('yb-agent-result').textContent, /TOOL-OK/);
+  env.dom.window.close();
+});
+
+test('Agent：停止后不再回填或执行迟到的助手调用', async () => {
+  const env = makeEnv({ agentMode: true });
+  await boot(env);
+  submitTask(env, '整理工作区文件并生成报告');
+  await wait(350);
+  env.win.__YB__.stopTask();
+  const sent = env.win.__sent.length;
+  appendMsg(env, 'assistant', '[[TOOL]] write_file {"path":"C:/sandbox/a.txt","content":"late"} [[/TOOL]]');
+  await wait(250);
+  assert.equal(env.execCalls.length, 1);
+  assert.equal(env.win.__sent.length, sent);
+  assert.equal(env.win.__YB__.state.task.status, 'cancelled');
+  env.dom.window.close();
+});
+
+test('Agent：草稿清空后继续只回填已保存结果，不重跑工具', async () => {
+  const env = makeEnv({ agentMode: true });
+  await boot(env);
+  submitTask(env, '整理当前目录文件');
+  env.win.document.querySelector('textarea').value = '我的草稿';
+  await wait(220);
+  assert.equal(env.execCalls.length, 1);
+  env.win.document.querySelector('textarea').value = '';
+  env.win.document.querySelector('#yb-panel button').click();
+  await wait(220);
+  assert.equal(env.execCalls.length, 1);
+  assert.equal(env.win.__sent.length, 1);
+  assert.equal(env.win.__YB__.state.task.canReceive, true);
+  appendTool(env, 'read_file', { path: 'C:/sandbox/a.txt' });
+  await wait(220);
+  assert.equal(env.execCalls.length, 2);
+  env.dom.window.close();
+});
+
+test('Agent：手动补发桥接消息不会被当成新任务取消', async () => {
+  const env = makeEnv({ agentMode: true, clearOnSend: false });
+  await boot(env);
+  submitTask(env, '整理当前目录文件');
+  await wait(300);
+  const task = env.win.__YB__.state.task;
+  env.win.document.querySelector('button.send').click();
+  assert.equal(env.win.__YB__.state.task, task);
+  assert.equal(task.status, 'waiting');
+  assert.equal(task.canReceive, true);
+  env.dom.window.close();
+});
+
+test('旧模式：停止期间返回的请求不再回填', async () => {
+  const env = makeEnv();
+  await boot(env);
+  const original = env.win.GM_xmlhttpRequest;
+  let complete;
+  env.win.GM_xmlhttpRequest = (opts) => {
+    if (opts.url.endsWith('/exec')) { complete = opts.onload; }
+    else { original(opts); }
+  };
+  appendMsg(env, 'assistant', '[[TOOL]] list_dir {"path":"C:/sandbox"} [[/TOOL]]');
+  await wait(100);
+  assert.equal(typeof complete, 'function');
+  env.win.__YB__.stopTask();
+  complete({ status: 200, responseText: '{"ok":true,"result":"late"}' });
+  await wait(220);
+  assert.equal(env.win.__sent.length, 0);
+  env.dom.window.close();
+});
+
+test('Quill 多段正文与空段落保留换行后再写入核验', async () => {
+  const content = '第一行\n第二行\n\n';
+  const env = makeEnv({ agentMode: true, responses: (req) => ({ ok: true, result: req.tool === 'write_file' ? 'written' : content }) });
+  const win = env.win;
+  const input = win.document.createElement('div');
+  input.setAttribute('contenteditable', 'true');
+  win.document.querySelector('textarea').replaceWith(input);
+  env.store.get('yb_cfg').selectors.input = '[contenteditable="true"]';
+  await boot(env);
+  input.innerHTML = '<p>写入 lines.txt，内容为：第一行</p><p><strong>第二行</strong></p><p><br></p><p><br></p>';
+  win.document.getElementById('yb-agent-run').click();
+  await wait(80);
+  assert.equal(env.execCalls[0].data.args.content, content);
+  assert.equal(env.win.__YB__.state.task.status, 'completed');
+  env.dom.window.close();
+});
+
+test('旧模式：停止后返回的确认挑战不弹框也不重发', async () => {
+  const env = makeEnv();
+  await boot(env);
+  const original = env.win.GM_xmlhttpRequest;
+  let complete;
+  let requests = 0;
+  let confirms = 0;
+  env.win.confirm = () => { confirms += 1; return true; };
+  env.win.GM_xmlhttpRequest = (opts) => {
+    if (opts.url.endsWith('/exec')) { requests += 1; complete = opts.onload; }
+    else { original(opts); }
+  };
+  appendMsg(env, 'assistant', '[[TOOL]] run_cmd {"cmd":"git push"} [[/TOOL]]');
+  await wait(100);
+  env.win.__YB__.stopTask();
+  complete({ status: 200, responseText: '{"ok":false,"need_confirm":true,"confirm_token":"late","confirm_question":"确认？"}' });
+  await wait(180);
+  assert.equal(confirms, 0);
+  assert.equal(requests, 1);
+  assert.equal(env.win.__sent.length, 0);
+  env.dom.window.close();
+});
+
+test('Agent：用户拒绝确认后迟到工具不执行', async () => {
+  const env = makeEnv({ agentMode: true, confirmResult: false, responses: (req) => req.tool === 'run_cmd'
+    ? { ok: false, need_confirm: true, confirm_token: 'token', confirm_question: '运行？' }
+    : { ok: true, result: '目录' } });
+  await boot(env);
+  submitTask(env, '整理当前目录文件');
+  await wait(280);
+  appendTool(env, 'run_cmd', { cmd: 'python C:/sandbox/a.py' });
+  await wait(220);
+  assert.equal(env.win.__YB__.state.task.status, 'paused');
+  appendTool(env, 'write_file', { path: 'C:/sandbox/a.txt', content: 'bad' });
+  await wait(150);
+  assert.equal(env.execCalls.length, 2);
+  env.dom.window.close();
+});
+
+test('Agent：服务不可达时保留任务原文，不发送假连接提示', async () => {
+  const env = makeEnv({ agentMode: true });
+  await boot(env);
+  env.win.GM_xmlhttpRequest = (opts) => setTimeout(() => opts.onerror(), 0);
+  submitTask(env, '读取 demo.txt');
+  await wait(250);
+  assert.equal(env.win.__sent.length, 0);
+  assert.equal(env.win.document.querySelector('textarea').value, '读取 demo.txt');
+  assert.match(env.win.document.getElementById('yb-panel').textContent, /NETWORK|连接失败/);
   env.dom.window.close();
 });
 

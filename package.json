@@ -1,11 +1,17 @@
 {
   "name": "yuanbao-bridge",
-  "version": "0.2.5",
-  "description": "让腾讯元宝网页版具备本地 agent 能力：元宝聊天框里一句话，模型通过 [[TOOL]] 标记调用本机受控工具（读写文件、执行白名单命令），结果自动回填对话。",
+  "version": "0.5.0",
+  "description": "元宝本地 Agent 桥：明确文件任务直接执行并核验，复杂任务携带真实上下文进入受控工具循环。",
   "private": true,
   "scripts": {
-    "test": "node --test tests/parser.test.mjs tests/bridge.test.mjs",
-    "build": "node userscript/build.mjs"
+    "test": "node --test tests/parser.test.mjs tests/agent.test.mjs tests/bridge.test.mjs",
+    "test:agent": "node --test test/config.test.mjs test/policy.test.mjs test/tools.test.mjs test/prompt.test.mjs test/agent.test.mjs test/server.test.mjs test/userscript.test.mjs",
+    "test:py": "venv/Scripts/python.exe -m pytest tests -q",
+    "build": "node userscript/build.mjs",
+    "build:agent": "node scripts/build-agent.mjs",
+    "init:agent": "node bridge/cli.js init",
+    "serve:agent": "node bridge/cli.js serve",
+    "verify": "npm run test:agent && npm test && npm run test:py && npm run build && npm run build:agent"
   },
   "license": "MIT",
   "devDependencies": {

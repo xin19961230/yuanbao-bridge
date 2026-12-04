@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.5.0 — 2026-12-04（本地控制器架构）
+
+- **架构反转**：Node 24 桥（8766）拥有 Agent 循环；元宝只输出内容或动作 JSON，不再要求 `[[TOOL]]`
+- 新增 `bridge/`：鉴权、路径策略、8 个编码工具（含 move/delete）、快照、Shell、任务状态机、模型通道单飞、心跳/取消、事件长轮询
+- 新增 `userscript/agent/` 与新构建产物：用户发送拦截、内部提示发送、锚点/右边界捕获、时间线面板、clientTaskId 持久化、草稿保护
+- 新 RFC `docs/rfc-0002-yuanbao-local-agent-v4.md`：五轮独立复审 **P0=0**
+- 真实元宝验收：随机订单内容处理、`foo→bar` 开放动作循环、`node demo.js` Shell，三条闭环通过
+- 测试：新架构 44 项；旧 Node 91 项；Python legacy 212 项
+- 未完成：`move_file`/`delete_file`/后台 `shell_job`/guarded 审批/文档读取/完整卡片折叠
+
 ## v0.2.5 — 2026-12-04
 
 - **端口可配置**：`YB_PORT` 环境变量（默认 8765）；Host 校验按当前端口动态生成

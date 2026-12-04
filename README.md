@@ -1,77 +1,93 @@
-# Yuanbao Bridge
+# Yuanbao Local Agent
 
-让**腾讯元宝网页版**具备本地 agent 能力：元宝聊天框里一句话，模型通过 `[[TOOL]]` 标记调用你电脑上的**受控**本地工具（读写文件、执行白名单命令），结果自动回填对话。
+在**腾讯元宝网页版**里用自然语言驱动本机文件和命令。v0.5.0 改为**本地控制器架构**：Node 24 本机桥拥有 Agent 循环与工具执行，元宝只负责文本推理/动作 JSON，不再要求元宝“主动调用本地工具”。
 
-> 方向 B 桥接方案：元宝模型 = 大脑，油猴脚本 = 神经，本地服务 = 手脚。
-> 安全设计经过独立对抗性复审（3×P0 已清零），详见 `RFC.md`。
+> 2026-12-04 真实元宝验收通过三条闭环：
+> 1. 随机虚构订单文件 → 元宝只返回 `订单：<随机编号>` / `合计：76元` → 本地写入 → 读回逐字一致；
+> 2. `找到 demo.ts 里的 foo 改成 bar` → 元宝返回 `read_file`/`edit_file`/`finish` 动作 → 本地修改成功；
+> 3. `运行 node demo.js` → 本地 Shell 返回 `SHELL_OK`。
+>
+> 证据：`%TEMP%\yb-live-agent-results-nTKamV\`（截图 + `result.json`），使用专用独立浏览器 profile，未使用日常浏览器会话。
 
 ## 架构
 
 ```
-元宝网页版 ⇄ Tampermonkey 脚本 ⇄ http://127.0.0.1:<端口> ⇄ 本地服务（Python）
+元宝网页版（只产出文本/动作 JSON）
+  ⇅ Tampermonkey：拦截任务、发送内部提示、锚点捕获回复、时间线面板
+Node 24 本机桥 127.0.0.1:8766（拥有 Agent 循环）
+  ⇄ 工具：list_files / read_file / write_file / edit_file / move_file / delete_file / grep_search / run_shell
+  ⇄ 快照、审计、路径策略、模型通道单飞、心跳/取消
 ```
 
-- **协议**：模型输出 `[[TOOL]] tool {"args"} [[/TOOL]]`；脚本解析 → 调本地服务 → `[[TOOL_RESULT]]` 回填
-- **四种工具**：`read_file` / `list_dir` / `write_file` / `run_cmd`（argv 模式表，非 shell）
-- **安全**：路径沙箱 recipe、命令模式表（默认拒绝）、Bridge Token + Host 校验、`.trash` 回收站、审计日志、循环熔断
+- **本地控制器**：任务状态机在 Node 桥内运行；每轮向元宝请求一个动作 JSON，校验后本地执行，结果作为观察回灌，直到 `finish`。
+- **绝不静默停住**：模型超时、空回复、锚点丢失、非法动作都有明确重试/暂停；不会出现“元宝回复一句后桥没反应”。
+- **确定性兜底**：`读取→总结`、`读取→处理→写入` 不依赖模型规划；模型不配合时仍可完成。
+- **真实模型已验证**：动作 JSON 探针读取/搜索/修改 3/3 合法，`request_id` 回显 3/3。
 
-## 快速开始
+## 快速开始（新架构）
 
 ```powershell
-# 1. 启动本地服务（首次会生成 Bridge Token，注意控制台输出）
-cd yuanbao-bridge
-.\venv\Scripts\python.exe -m server.app
+cd C:\Users\wumingxin\yuanbao-bridge
 
-# 2. 装油猴 + 脚本
-#    Tampermonkey 安装 userscript/yuanbao-bridge.user.js（或用构建产物）
+# 1. 初始化 v4 配置与 Token（状态目录 %USERPROFILE%\.yuanbao-local-agent-v4）
+npm run init:agent
 
-# 3. 首次运行脚本：粘贴控制台打印的 Token
-# 4. 菜单 → "注入系统提示词并发送"
-# 5. 油猴菜单 → "一键自检"（逐项确认链路）→ "注入系统提示词并发送"
-# 6. 在元宝里说："列出 <沙箱目录> 的文件"
+# 2. 启动 Node 桥（默认 8766，控制台会打印 Token）
+npm run serve:agent
+
+# 3. Tampermonkey 安装 userscript/dist/yuanbao-local-agent.user.js
+#    首次运行粘贴 Token；菜单可设置 Node 桥地址/Agent 模式/工作区
+
+# 4. 刷新元宝页面，在聊天框直接输入：
+列出当前目录
+读取 README.md 并总结
+读取 demo.txt，提取关键信息，写入 summary.txt
+找到 demo.ts 里的 foo 改成 bar
+运行 node demo.js
 ```
 
-详细步骤（含沙箱目录配置、Windows 注意事项）：见 [docs/INSTALL.md](docs/INSTALL.md)。
+右侧面板显示任务状态、每一步工具、错误与结果；“停止/重试/显示原始协议/工作区/自检”均可用。内部提示默认会出现在聊天里，折叠为尽力而为，**以面板时间线为准**。
 
-## 配置
+## 能力与边界
 
-| 项 | 方式 | 说明 |
-|---|---|---|
-| 沙箱目录 | 环境变量 `YB_SANDBOX_ROOTS`（`;` 分隔多根） | 不设置则默认仓库内 `./sandbox` |
-| 状态目录 | `YB_STATE_DIR` | Token/审计日志位置，默认 `<用户主目录>\.yuanbao-bridge` |
-| 端口 | 环境变量 `YB_PORT`（默认 8765） | 冲突时改端口；脚本菜单「设置服务地址」需同步 |
-| 自动注入 | 油猴菜单开关 | 默认关，手动注入更可控 |
+| 能力 | 状态 |
+|---|---|
+| 直接列目录/读文件/写文件/运行命令 | ✅ 已实现 |
+| 读取→总结、读取→处理→写入（写入读回核验） | ✅ 真实元宝通过 |
+| 开放动作循环（read/edit/grep/write/shell + finish） | ✅ 真实元宝通过 |
+| `move_file` / `delete_file`（软删除到 `.yba-trash`） | ✅ 已实现 |
+| `shell_job` 后台任务 / `guarded` 面板审批 | ⏳ 下一阶段 |
+| Word/PDF `read_doc` | ⏳ 未纳入本期 |
+| 内部提示完全折叠、卡片化 | ⏳ 当前面板时间线为主 |
+
+- 默认 `risk.mode = "full"`：任意本机路径与 Shell；写前快照、审计、`/rollback`、`.git`/状态目录/`.yba-trash` 保护仍在。
+- `run_shell` 在 full 模式下等价于当前 Windows 用户权限；这是明确的安全选择。文件内容与路径会发送给元宝云端。
+- 旧 Python 桥（8765）与旧油猴脚本仍保留，互不覆盖；新脚本只连 Node 8766。
 
 ## 测试
 
 ```powershell
-npm install                                          # 首次：装 jsdom（仅测试用）
-.\venv\Scripts\python.exe -m pytest tests/ -q      # 服务端 211 项
-npm test                                            # 协议解析 14 项 + DOM 行为 16 项（jsdom）
-npm run build                                       # 重新构建油猴脚本
-powershell -ExecutionPolicy Bypass -File scripts\verify.ps1   # 一键全量验证
+npm run test:agent      # 44 项：配置/路径/工具/动作解析/Agent/HTTP/油猴 jsdom 端到端
+npm test                # 91 项：旧协议与 DOM 回归
+npm run test:py         # 212 项：Python legacy 安全与工具回归
+npm run build:agent     # 构建 userscript/dist/yuanbao-local-agent.user.js
+node scripts/live-agent.mjs   # 真实元宝三条闭环（需专用 profile 已登录）
+powershell -ExecutionPolicy Bypass -File scripts\verify.ps1   # 全量验证
 ```
 
-## 安全边界（务必阅读）
-
-- `run_cmd` **不是 shell**：只执行模式表内命令；**git 写/网络操作（fetch/add/commit/stash/push/pull/reset）全部需确认**（完整命令弹窗可见）
-- `python`/`node` 运行脚本**每次弹确认**——"写脚本再运行"本身等价于任意代码执行，确认是唯一闸门
-- 文件操作仅限沙箱目录；覆盖自动备份到 `.trash/`；无删除工具
-- **文件工具不可触达 `.git` 目录**（防 hooks 植入绕过确认；`git` 命令本身在沙箱内仓库正常可用）；`GIT_CEILING_DIRECTORIES` 阻止 git 向上发现沙箱外父仓库
-- Bridge Token 挡的是**跨源网页 / DNS rebinding / 局域网**调用；它**不防同用户本机进程**（能读 token 文件的进程本就有执行能力）
-- 所有被拒请求与执行都写审计日志（沙箱外，字段转义防伪造）
-- **单用户单机使用**：不要把服务端口暴露到局域网
+动作探针：`node scripts/probe-action.mjs read|search|edit`。
 
 ## 文档
 
-- [RFC.md](RFC.md) — 完整技术设计与复审处置记录
-- [docs/INSTALL.md](docs/INSTALL.md) — 安装、配置、排障
-- [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md) — M3 人工验收清单（含提示注入实测）
-- [docs/ROADMAP.md](docs/ROADMAP.md) — v2+ 增强项
+- [docs/rfc-0002-yuanbao-local-agent-v4.md](docs/rfc-0002-yuanbao-local-agent-v4.md) — 新架构 RFC（P0=0，五轮复审）
+- [rfc_0001_yuanbao_local_agent_v3.md](rfc_0001_yuanbao_local_agent_v3.md) — 旧 v3 设计（模型输出工具标记，已被真实验证否定为主链路）
+- [docs/INSTALL.md](docs/INSTALL.md) — 安装与排障
+- [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md) — 验收清单
+- [docs/ROADMAP.md](docs/ROADMAP.md) — 下一阶段
 
 ## 状态
 
-- M1 服务端：✅ 211 项测试全绿（含两轮对抗审计的 P0/P1 回归用例）
-- M2 脚本：✅ 构建通过 + 协议单测 14 项 + jsdom 行为测试 16 项全绿
-- M3 真实元宝页 E2E：⏳ 需人工验收（DOM 选择器可能需要按当前元宝版本微调 `src/bridge.js` 的 `DEFAULTS.selectors`）
-- 安全评审：✅ 设计层复审（RFC v1→v2）+ 实现层审计（4×P0 清零）+ 终验（见 RFC §9）
+- RFC 五轮独立复审 **P0=0**；Node 新架构 44 项、旧 Node 91 项、Python 212 项全绿。
+- 真实元宝三条闭环通过（内容处理、开放编辑、Shell）；证据在本机临时目录。
+- 未完成：后台 `shell_job`/guarded 审批/文档读取/完整卡片折叠。
+- 改动未提交；审阅后再决定提交与发布。

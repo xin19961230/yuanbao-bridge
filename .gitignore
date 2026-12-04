@@ -5,6 +5,8 @@ __pycache__/
 .trash/
 node_modules/
 dist/
+!userscript/dist/
+!userscript/dist/yuanbao-local-agent.user.js
 sandbox/
 .state-smoke/
 .smoke-server.log
