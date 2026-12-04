@@ -20,7 +20,7 @@ const HTML = `<!doctype html><html><body>
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function makeEnv({ responses, confirmResult = true, maxLoop = 8, hardTimeoutMs = 5000 } = {}) {
+function makeEnv({ responses, confirmResult = true, maxLoop = 8, hardTimeoutMs = 5000, clearOnSend = true } = {}) {
   const dom = new JSDOM(HTML, {
     url: 'https://yuanbao.tencent.com/chat',
     pretendToBeVisual: true,
@@ -80,6 +80,7 @@ function makeEnv({ responses, confirmResult = true, maxLoop = 8, hardTimeoutMs =
   win.document.querySelector('button.send').addEventListener('click', () => {
     const ta = win.document.querySelector('textarea');
     win.__sent.push(ta.value);
+    if (clearOnSend) { ta.value = ''; }
   });
   return { dom, win, store, execCalls };
 }
@@ -183,6 +184,41 @@ test('需要确认：点取消 → 回填拒绝信息，不重放', async () => 
   await wait(500);
   assert.equal(env.execCalls.length, 1);
   assert.match(env.win.__sent[0], /用户拒绝执行/);
+  env.dom.window.close();
+});
+
+test('一键自检：Token/服务/沙箱根/注入状态全部可见', async () => {
+  const env = makeEnv();
+  await boot(env);
+  env.win.__YB__.selfCheck();
+  await wait(300);
+  const text = env.win.document.getElementById('yb-panel').textContent;
+  assert.match(text, /Token 已配置/);
+  assert.match(text, /本地服务在线/);
+  assert.match(text, /沙箱根.*C:\/sandbox/);
+  assert.match(text, /尚未注入提示词/);
+  env.dom.window.close();
+});
+
+test('注入系统提示词：发送并记录注入状态', async () => {
+  const env = makeEnv();
+  await boot(env);
+  env.win.__YB__.injectBootstrap();
+  await wait(400);
+  assert.equal(env.win.__sent.length, 1);
+  assert.match(env.win.__sent[0], /本地工具桥/);
+  assert.match(env.win.__sent[0], /C:\/sandbox/);
+  assert.ok(env.win.__YB__.state.bootstrapInjectedAt > 0);
+  env.dom.window.close();
+});
+
+test('发送校验：文本未被清空 → 浮层警告"发送可能未成功"', async () => {
+  const env = makeEnv({ clearOnSend: false });
+  await boot(env);
+  appendMsg(env, 'assistant', '[[TOOL]] list_dir {"path": "C:/sandbox"} [[/TOOL]]');
+  await wait(2600);
+  const text = env.win.document.getElementById('yb-panel').textContent;
+  assert.match(text, /发送可能未成功/);
   env.dom.window.close();
 });
 

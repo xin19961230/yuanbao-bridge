@@ -27,7 +27,8 @@ cd yuanbao-bridge
 
 # 3. 首次运行脚本：粘贴控制台打印的 Token
 # 4. 菜单 → "注入系统提示词并发送"
-# 5. 在元宝里说："列出 <沙箱目录> 的文件"
+# 5. 油猴菜单 → "一键自检"（逐项确认链路）→ "注入系统提示词并发送"
+# 6. 在元宝里说："列出 <沙箱目录> 的文件"
 ```
 
 详细步骤（含沙箱目录配置、Windows 注意事项）：见 [docs/INSTALL.md](docs/INSTALL.md)。
@@ -46,7 +47,7 @@ cd yuanbao-bridge
 ```powershell
 npm install                                          # 首次：装 jsdom（仅测试用）
 .\venv\Scripts\python.exe -m pytest tests/ -q      # 服务端 211 项
-npm test                                            # 协议解析 14 项 + DOM 行为 13 项（jsdom）
+npm test                                            # 协议解析 14 项 + DOM 行为 16 项（jsdom）
 npm run build                                       # 重新构建油猴脚本
 powershell -ExecutionPolicy Bypass -File scripts\verify.ps1   # 一键全量验证
 ```
@@ -71,6 +72,6 @@ powershell -ExecutionPolicy Bypass -File scripts\verify.ps1   # 一键全量验�
 ## 状态
 
 - M1 服务端：✅ 211 项测试全绿（含两轮对抗审计的 P0/P1 回归用例）
-- M2 脚本：✅ 构建通过 + 协议单测 14 项 + jsdom 行为测试 13 项全绿
+- M2 脚本：✅ 构建通过 + 协议单测 14 项 + jsdom 行为测试 16 项全绿
 - M3 真实元宝页 E2E：⏳ 需人工验收（DOM 选择器可能需要按当前元宝版本微调 `src/bridge.js` 的 `DEFAULTS.selectors`）
 - 安全评审：✅ 设计层复审（RFC v1→v2）+ 实现层审计（4×P0 清零）+ 终验（见 RFC §9）
